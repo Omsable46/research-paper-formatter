@@ -1,0 +1,43 @@
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.upload import router as upload_router
+
+app = FastAPI(
+    title="Research Paper Formatter",
+    description="Automated journal-style research paper formatting system",
+    version="1.0.0"
+)
+
+# Allow React frontend to communicate with backend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/")
+def home():
+    return {
+        "message": "Research Paper Formatter API is running!",
+        "status": "success"
+    }
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "application": "Research Paper Formatter"
+    }
+
+
+app.include_router(
+    upload_router,
+    prefix="/api",
+    tags=["Document Upload"]
+)
