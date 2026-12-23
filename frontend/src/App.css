@@ -1,0 +1,279 @@
+
+#root {
+  width: 100%;
+}
+
+.app {
+  min-height: 100vh;
+  background: #f7f8fc;
+  color: #17243b;
+}
+
+.navbar {
+  height: 72px;
+  padding: 0 8%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: white;
+  border-bottom: 1px solid #e8ebf1;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 19px;
+  font-weight: 750;
+}
+
+.brand-icon {
+  background: #263d68;
+  color: white;
+  padding: 9px 13px;
+  border-radius: 9px;
+}
+
+.brand-light {
+  color: #6682ad;
+}
+
+.nav-right {
+  font-size: 13px;
+  color: #64748b;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: #20a477;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+
+.container {
+  max-width: 1050px;
+  width: 90%;
+  margin: auto;
+}
+
+.hero {
+  padding: 75px 0 55px;
+  text-align: center;
+}
+
+.eyebrow {
+  color: #5875a3;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  margin-bottom: 20px;
+}
+
+.hero h1 {
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1.2;
+  letter-spacing: -1.8px;
+  margin: 0 auto 18px;
+  max-width: 850px;
+}
+
+.hero h1 span {
+  display: block;
+  color: #6986b4;
+}
+
+.hero p {
+  color: #778397;
+  max-width: 590px;
+  margin: auto;
+  line-height: 1.8;
+  font-size: 15px;
+}
+
+.upload-section {
+  background: white;
+  border: 1px solid #e8ebf1;
+  border-radius: 15px;
+  padding: 35px;
+  box-shadow: 0 12px 35px rgba(31, 47, 78, 0.04);
+}
+
+.section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 28px;
+}
+
+.section-heading h2 {
+  margin: 0 0 8px;
+  font-size: 21px;
+}
+
+.section-heading p {
+  margin: 0;
+  color: #8290a3;
+  font-size: 13px;
+}
+
+.step-label {
+  color: #7086a8;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.upload-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+.upload-card {
+  border: 1px dashed #bdc9db;
+  border-radius: 12px;
+  padding: 25px;
+  min-width: 0;
+}
+
+.card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.file-icon {
+  background: #edf2fa;
+  color: #395781;
+  padding: 10px 13px;
+  border-radius: 8px;
+  font-weight: 700;
+}
+
+.file-type {
+  font-size: 10px;
+  color: #8190a5;
+  font-weight: 700;
+}
+
+.upload-card h3 {
+  margin: 23px 0 9px;
+}
+
+.upload-card p {
+  color: #7c899c;
+  font-size: 13px;
+  line-height: 1.7;
+  min-height: 66px;
+}
+
+.upload-button {
+  display: inline-block;
+  background: #263d68;
+  color: white;
+  padding: 11px 17px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.upload-button:hover {
+  background: #3d5887;
+}
+
+.upload-button input {
+  display: none;
+}
+
+.file-name {
+  margin-top: 14px;
+  color: #718096;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.action-area {
+  text-align: center;
+  margin-top: 30px;
+}
+
+.analyse-button {
+  border: none;
+  border-radius: 8px;
+  background: #263d68;
+  color: white;
+  padding: 15px 28px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.analyse-button:hover {
+  background: #3d5887;
+}
+
+.message {
+  color: #395781;
+  font-size: 13px;
+  margin-top: 15px;
+}
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 30px;
+  padding: 55px 5px;
+}
+
+.features span {
+  color: #7891b7;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.features h4 {
+  margin: 12px 0 7px;
+}
+
+.features p {
+  color: #8490a2;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+footer {
+  border-top: 1px solid #e8ebf1;
+  background: white;
+  text-align: center;
+  padding: 25px;
+  color: #8792a3;
+  font-size: 12px;
+}
+
+@media (max-width: 650px) {
+  .upload-grid,
+  .features {
+    grid-template-columns: 1fr;
+  }
+
+  .upload-section {
+    padding: 20px;
+  }
+
+  .section-heading {
+    align-items: flex-start;
+    gap: 15px;
+    flex-direction: column;
+  }
+
+  .hero {
+    padding-top: 50px;
+  }
+
+  .navbar {
+    padding: 0 5%;
+  }
+}
