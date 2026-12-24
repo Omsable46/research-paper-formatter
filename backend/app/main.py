@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.upload import router as upload_router
 from app.api.template import router as template_router
-
+from app.api.manuscript import router as manuscript_router
 app = FastAPI(
     title="Research Paper Formatter",
     description="Automated journal-style research paper formatting system",
@@ -47,4 +47,10 @@ app.include_router(
     template_router,
     prefix="/api",
     tags=["Journal Template Analysis"]
+)
+
+app.include_router(
+    manuscript_router,
+    prefix="/api",
+    tags=["Manuscript Structure Analysis"]
 )
