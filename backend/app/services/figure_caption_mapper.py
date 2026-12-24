@@ -1,7 +1,5 @@
 
 import re
-from docx.oxml.ns import qn
-from docx.text.paragraph import Paragraph
 
 
 CAPTION_PATTERN = re.compile(
@@ -11,123 +9,275 @@ CAPTION_PATTERN = re.compile(
 )
 
 
-def is_figure_caption(text):
-    """Check whether paragraph text is a figure caption."""
+def identify_caption_type(text):
+    """Identify whether a paragraph is a figure or table caption."""
 
     if not text:
-        return False
+        return None
 
     match = CAPTION_PATTERN.match(text.strip())
 
     if not match:
-        return False
+        return None
 
     label = match.group(1).lower()
 
-    # Table captions are not figure captions.
-    return label.startswith("fig") or label == "figure"
+    if label.startswith("fig"):
+        return "FIGURE"
+
+    if label == "figure":
+        return "FIGURE"
+
+    if label == "table":
+        return "TABLE"
+
+    return None
+
+
+def is_figure_caption(text):
+    return identify_caption_type(text) == "FIGURE"
+
+
+def is_table_caption(text):
+    return identify_caption_type(text) == "TABLE"
 
 
 def count_images(paragraph):
-    """Count embedded inline and floating images in a paragraph."""
+    """Count actual embedded images, excluding decorative shapes."""
 
-    inline_images = paragraph._p.xpath(".//wp:inline")
-    floating_images = paragraph._p.xpath(".//wp:anchor")
+    image_elements = (
+        paragraph._p.xpath(".//wp:inline")
+        + paragraph._p.xpath(".//wp:anchor")
+    )
 
-    return len(inline_images) + len(floating_images)
+    count = 0
+
+    for element in image_elements:
+        embedded_images = element.xpath(".//a:blip")
+
+        if embedded_images:
+            count += len(embedded_images)
+
+    return count
 
 
-def map_figures_to_captions(document, search_distance=4):
+def get_document_objects(document):
     """
-    Map image paragraphs to nearby figure captions.
+    Collect embedded image paragraphs and table positions.
 
-    The function analyses the document only.
-    It does not modify the manuscript.
+    Uses the underlying document body order so tables and
+    paragraphs can be located in their actual sequence.
     """
 
-    paragraphs = document.paragraphs
+    objects = []
 
-    image_paragraphs = []
-    caption_paragraphs = []
+    body = document._element.body
 
-    for index, paragraph in enumerate(paragraphs):
+    paragraph_index = 0
+    table_index = 0
 
-        image_count = count_images(paragraph)
+    for element in body.iterchildren():
 
-        if image_count > 0:
-            image_paragraphs.append({
-                "paragraph_index": index,
-                "image_count": image_count,
-                "text": paragraph.text.strip()
+        if element.tag.endswith("}p"):
+
+            image_count = 0
+
+            image_elements = (
+                element.xpath(".//wp:inline")
+                + element.xpath(".//wp:anchor")
+            )
+
+            for image_element in image_elements:
+                image_count += len(
+                    image_element.xpath(".//a:blip")
+                )
+
+            if image_count:
+                objects.append({
+                    "object_type": "FIGURE",
+                    "paragraph_index": paragraph_index,
+                    "object_count": image_count
+                })
+
+            paragraph_index += 1
+
+        elif element.tag.endswith("}tbl"):
+
+            objects.append({
+                "object_type": "TABLE",
+                "table_index": table_index,
+                "object_count": 1
             })
 
-        if is_figure_caption(paragraph.text):
-            caption_paragraphs.append({
-                "paragraph_index": index,
-                "caption": paragraph.text.strip()
+            table_index += 1
+
+    return objects
+
+
+
+
+def map_objects_to_captions(document, search_distance=4):
+    """
+    Map figures and tables to nearby captions using one
+    consistent document-body position system.
+    """
+
+    from docx.text.paragraph import Paragraph
+    from docx.table import Table
+
+    body = document._element.body
+
+    ordered_elements = []
+    figure_objects = []
+    table_objects = []
+    figure_captions = []
+    table_captions = []
+
+    paragraph_index = 0
+    table_index = 0
+
+    # Build a single ordered sequence of paragraphs and tables.
+    for position, element in enumerate(body.iterchildren()):
+
+        if element.tag.endswith("}p"):
+
+            paragraph = Paragraph(element, document)
+
+            ordered_elements.append({
+                "type": "PARAGRAPH",
+                "position": position,
+                "paragraph_index": paragraph_index
             })
 
-    results = []
-    used_captions = set()
+            image_count = count_images(paragraph)
 
-    for image in image_paragraphs:
+            if image_count:
+                figure_objects.append({
+                    "position": position,
+                    "paragraph_index": paragraph_index,
+                    "image_count": image_count
+                })
 
-        image_index = image["paragraph_index"]
+            caption_type = identify_caption_type(paragraph.text)
 
-        candidates = []
+            if caption_type == "FIGURE":
+                figure_captions.append({
+                    "position": position,
+                    "paragraph_index": paragraph_index,
+                    "caption": paragraph.text.strip()
+                })
 
-        for caption in caption_paragraphs:
+            elif caption_type == "TABLE":
+                table_captions.append({
+                    "position": position,
+                    "paragraph_index": paragraph_index,
+                    "caption": paragraph.text.strip()
+                })
 
-            caption_index = caption["paragraph_index"]
+            paragraph_index += 1
 
-            if caption_index in used_captions:
+        elif element.tag.endswith("}tbl"):
+
+            table_objects.append({
+                "position": position,
+                "table_index": table_index
+            })
+
+            ordered_elements.append({
+                "type": "TABLE",
+                "position": position,
+                "table_index": table_index
+            })
+
+            table_index += 1
+
+    def match_caption(object_position, candidates, used):
+        available = []
+
+        for caption in candidates:
+
+            caption_position = caption["position"]
+
+            if caption_position in used:
                 continue
 
-            distance = abs(caption_index - image_index)
+            distance = abs(caption_position - object_position)
 
             if distance <= search_distance:
-                candidates.append((distance, caption))
+                available.append((distance, caption))
 
-        if candidates:
+        if not available:
+            return None
 
-            candidates.sort(key=lambda item: item[0])
+        available.sort(key=lambda item: item[0])
 
-            distance, selected_caption = candidates[0]
+        return available[0][1]
 
-            used_captions.add(
-                selected_caption["paragraph_index"]
-            )
+    figure_results = []
+    used_figure_captions = set()
 
-            caption_result = selected_caption["caption"]
-            caption_index = selected_caption["paragraph_index"]
+    for figure in figure_objects:
 
-        else:
-            distance = None
-            caption_result = None
-            caption_index = None
+        selected = match_caption(
+            figure["position"],
+            figure_captions,
+            used_figure_captions
+        )
 
-        results.append({
-            "image_paragraph": image_index,
-            "image_count": image["image_count"],
-            "caption": caption_result,
-            "caption_paragraph": caption_index,
-            "paragraph_distance": distance,
-            "status": (
-                "MATCHED" if caption_result else "CAPTION_NOT_FOUND"
-            )
+        if selected:
+            used_figure_captions.add(selected["position"])
+
+        figure_results.append({
+            "object_type": "FIGURE",
+            "object_paragraph": figure["paragraph_index"],
+            "object_position": figure["position"],
+            "object_count": figure["image_count"],
+            "caption": selected["caption"] if selected else None,
+            "caption_paragraph": (
+                selected["paragraph_index"] if selected else None
+            ),
+            "caption_position": (
+                selected["position"] if selected else None
+            ),
+            "status": "MATCHED" if selected else "CAPTION_NOT_FOUND"
+        })
+
+    table_results = []
+    used_table_captions = set()
+
+    for table in table_objects:
+
+        selected = match_caption(
+            table["position"],
+            table_captions,
+            used_table_captions
+        )
+
+        if selected:
+            used_table_captions.add(selected["position"])
+
+        table_results.append({
+            "object_type": "TABLE",
+            "table_index": table["table_index"],
+            "object_position": table["position"],
+            "caption": selected["caption"] if selected else None,
+            "caption_paragraph": (
+                selected["paragraph_index"] if selected else None
+            ),
+            "caption_position": (
+                selected["position"] if selected else None
+            ),
+            "status": "MATCHED" if selected else "CAPTION_NOT_FOUND"
         })
 
     return {
-        "total_image_paragraphs": len(image_paragraphs),
-        "total_images": sum(
-            item["image_count"] for item in image_paragraphs
+        "total_figures": len(figure_objects),
+        "total_embedded_images": sum(
+            item["image_count"] for item in figure_objects
         ),
-        "total_figure_captions": len(caption_paragraphs),
-        "matched": sum(
-            item["status"] == "MATCHED" for item in results
-        ),
-        "unmatched": sum(
-            item["status"] == "CAPTION_NOT_FOUND" for item in results
-        ),
-        "mappings": results
+        "total_figure_captions": len(figure_captions),
+        "total_tables": len(table_objects),
+        "total_table_captions": len(table_captions),
+        "figure_mappings": figure_results,
+        "table_mappings": table_results
     }

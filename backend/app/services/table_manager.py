@@ -2,20 +2,19 @@
 from docx import Document
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.shared import Pt
 
 EMU_PER_INCH = 914400
 
 
 def emu_to_inches(value):
-    """Convert EMU to inches."""
     if value is None:
         return None
-
     return round(int(value) / EMU_PER_INCH, 3)
 
 
 def get_cell_text(cell):
-    """Extract clean text from a table cell."""
     return " ".join(
         paragraph.text.strip()
         for paragraph in cell.paragraphs
@@ -24,7 +23,6 @@ def get_cell_text(cell):
 
 
 def get_cell_alignment(cell):
-    """Inspect paragraph alignment inside a cell."""
     alignments = []
 
     for paragraph in cell.paragraphs:
@@ -39,7 +37,6 @@ def get_cell_alignment(cell):
 
 
 def get_cell_font_info(cell):
-    """Inspect font information inside a cell."""
     fonts = []
 
     for paragraph in cell.paragraphs:
@@ -48,8 +45,7 @@ def get_cell_font_info(cell):
                 fonts.append({
                     "font_name": run.font.name,
                     "font_size_pt": (
-                        run.font.size.pt
-                        if run.font.size else None
+                        run.font.size.pt if run.font.size else None
                     ),
                     "bold": run.bold,
                     "italic": run.italic
@@ -59,7 +55,6 @@ def get_cell_font_info(cell):
 
 
 def inspect_merged_cells(row):
-    """Detect horizontal and vertical merged cells."""
     merged_cells = []
 
     for cell in row.cells:
@@ -84,7 +79,6 @@ def inspect_merged_cells(row):
 
 
 def has_repeat_header(row):
-    """Check whether a row repeats as a header on new pages."""
     tr_pr = row._tr.trPr
 
     if tr_pr is None:
@@ -94,7 +88,6 @@ def has_repeat_header(row):
 
 
 def allows_row_split(row):
-    """Check whether a row has the cantSplit setting."""
     tr_pr = row._tr.trPr
 
     if tr_pr is None:
@@ -104,16 +97,11 @@ def allows_row_split(row):
 
 
 def inspect_table_borders(table):
-    """Inspect whether table borders are explicitly defined."""
     tbl_pr = table._tbl.tblPr
-
     borders = tbl_pr.find(qn("w:tblBorders"))
 
     if borders is None:
-        return {
-            "defined": False,
-            "details": []
-        }
+        return {"defined": False, "details": []}
 
     details = []
 
@@ -131,27 +119,95 @@ def inspect_table_borders(table):
                 "color": border.get(qn("w:color"))
             })
 
+    return {"defined": True, "details": details}
+
+
+def get_table_total_width(table):
+    """Calculate table width using grid column widths."""
+
+    total_width = sum(
+        int(column.width)
+        for column in table.columns
+        if column.width
+    )
+
+    return round(total_width / EMU_PER_INCH, 3)
+
+
+def get_section_widths(section, columns=2, spacing_inches=0.2):
+    """Calculate available column and page widths."""
+
+    usable_width = (
+        section.page_width.inches
+        - section.left_margin.inches
+        - section.right_margin.inches
+    )
+
+    column_width = (
+        usable_width - spacing_inches * (columns - 1)
+    ) / columns
+
     return {
-        "defined": True,
-        "details": details
+        "single_column_width": round(column_width, 3),
+        "full_page_width": round(usable_width, 3)
     }
 
 
-def inspect_single_table(table, table_number):
-    """Inspect one Word table."""
+def classify_table_width(
+    table,
+    section,
+    columns=2,
+    spacing_inches=0.2
+):
+    """Recommend table placement using actual section dimensions."""
 
+    widths = get_section_widths(
+        section,
+        columns=columns,
+        spacing_inches=spacing_inches
+    )
+
+    table_width = get_table_total_width(table)
+
+    single_limit = widths["single_column_width"]
+    full_limit = widths["full_page_width"]
+
+    if table_width <= single_limit:
+        classification = "SINGLE_COLUMN"
+        needs_resize = False
+
+    elif table_width <= full_limit:
+        classification = "FULL_WIDTH"
+        needs_resize = False
+
+    else:
+        classification = "DEDICATED_PAGE"
+        needs_resize = True
+
+    return {
+        "table_width_inches": table_width,
+        "single_column_limit": single_limit,
+        "full_page_limit": full_limit,
+        "classification": classification,
+        "needs_resize": needs_resize,
+        "requires_section_change": classification != "SINGLE_COLUMN"
+    }
+
+
+def inspect_single_table(
+    table,
+    table_number,
+    section,
+    columns=2
+):
     rows = len(table.rows)
-    columns = len(table.columns)
+    column_count = len(table.columns)
 
-    column_widths = []
-
-    for column in table.columns:
-        width = column.width
-
-        column_widths.append(
-            emu_to_inches(width)
-            if width else None
-        )
+    column_widths = [
+        emu_to_inches(column.width)
+        if column.width else None
+        for column in table.columns
+    ]
 
     row_details = []
 
@@ -179,36 +235,39 @@ def inspect_single_table(table, table_number):
     return {
         "table_number": table_number,
         "rows": rows,
-        "columns": columns,
-        "style": (
-            table.style.name
-            if table.style else None
-        ),
+        "columns": column_count,
+        "style": table.style.name if table.style else None,
         "column_widths_inches": column_widths,
         "borders": inspect_table_borders(table),
         "row_details": row_details,
-        "width_analysis": classify_table_width(table),
+        "width_analysis": classify_table_width(
+            table,
+            section,
+            columns=columns
+        )
     }
 
 
-def analyse_tables(document):
-    """Analyse all tables in a Word document."""
+def analyse_tables(document, columns=2):
+    """Analyse all document tables."""
 
     results = []
 
     for index, table in enumerate(document.tables, start=1):
         results.append(
-            inspect_single_table(table, index)
+            inspect_single_table(
+                table,
+                index,
+                document.sections[0],
+                columns=columns
+            )
         )
 
     return results
 
 
 def analyse_tables_from_file(file_path):
-    """Load a DOCX file and analyse its tables."""
-
     document = Document(file_path)
-
     tables = analyse_tables(document)
 
     return {
@@ -217,55 +276,8 @@ def analyse_tables_from_file(file_path):
     }
 
 
-def get_table_total_width(table):
-    """Calculate total table width in inches."""
-
-    total_width = 0
-
-    for column in table.columns:
-        if column.width:
-            total_width += int(column.width)
-
-    return round(total_width / EMU_PER_INCH, 3)
-
-
-def classify_table_width(
-    table,
-    single_column_width=3.03,
-    full_page_width=6.27
-):
-    """Classify table width against estimated page layout."""
-
-    width = get_table_total_width(table)
-
-    if width <= single_column_width:
-        classification = "SINGLE_COLUMN"
-
-    elif width <= full_page_width:
-        classification = "FULL_WIDTH"
-
-    else:
-        classification = "RESIZE_REQUIRED"
-
-    return {
-        "table_width_inches": width,
-        "single_column_limit": single_column_width,
-        "full_page_limit": full_page_width,
-        "classification": classification
-    }
-
-
-from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Pt
-
-
-
 def set_repeat_header(row):
-    """Repeat a table header row across pages."""
-
     tr_pr = row._tr.get_or_add_trPr()
-
     header = tr_pr.find(qn("w:tblHeader"))
 
     if header is None:
@@ -276,10 +288,7 @@ def set_repeat_header(row):
 
 
 def prevent_row_split(row):
-    """Prevent a table row from splitting across pages."""
-
     tr_pr = row._tr.get_or_add_trPr()
-
     cant_split = tr_pr.find(qn("w:cantSplit"))
 
     if cant_split is None:
@@ -287,16 +296,11 @@ def prevent_row_split(row):
         tr_pr.append(cant_split)
 
 
-
 def set_table_alignment(table):
-    """Center a table on the page."""
-
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
 
 
 def format_table_fonts(table, font_name="Times New Roman", font_size=9):
-    """Apply consistent font formatting to table text."""
-
     for row in table.rows:
         for cell in row.cells:
             for paragraph in cell.paragraphs:
@@ -305,8 +309,14 @@ def format_table_fonts(table, font_name="Times New Roman", font_size=9):
                     run.font.size = Pt(font_size)
 
 
-def format_table_structure(document, repeat_headers=True, no_row_split=True):
-    """Apply basic structural formatting to all tables."""
+def format_table_structure(
+    document,
+    repeat_headers=True,
+    no_row_split=True,
+    font_name="Times New Roman",
+    font_size=9
+):
+    """Apply basic table formatting without changing cell content."""
 
     formatted_tables = []
 
@@ -321,16 +331,19 @@ def format_table_structure(document, repeat_headers=True, no_row_split=True):
             for row in table.rows:
                 prevent_row_split(row)
 
-        format_table_fonts(table)
+        format_table_fonts(
+            table,
+            font_name=font_name,
+            font_size=font_size
+        )
 
         formatted_tables.append({
             "table_number": index,
             "header_repeated": repeat_headers,
             "row_splitting_disabled": no_row_split,
             "alignment": "CENTER",
-            "font": "Times New Roman",
-            "font_size": 9
+            "font": font_name,
+            "font_size": font_size
         })
 
     return formatted_tables
-

@@ -16,6 +16,8 @@ from app.services.reference_manager import (
     format_reference_paragraphs,
 )
 
+from app.services.section_manager import manage_sections
+
 
 ALIGNMENTS = {
     "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -79,8 +81,12 @@ def format_manuscript_v2(
     """
     Format a manuscript using extracted journal rules.
 
-    General paragraph formatting is applied first.
-    Reference-specific formatting is applied afterwards.
+    Processing order:
+    1. Create the front-matter and main-content sections.
+    2. Apply journal page settings.
+    3. Apply paragraph role formatting.
+    4. Apply reference-specific formatting.
+    5. Save the formatted manuscript.
     """
 
     if not formatting_profile:
@@ -88,13 +94,21 @@ def format_manuscript_v2(
 
     document = Document(BytesIO(manuscript_bytes))
 
-    # 1. Apply journal page settings.
+    # 1. Create one-column front matter and
+    # two-column main content.
+    section_report = manage_sections(
+        document,
+        columns=2
+    )
+
+    # 2. Apply journal page dimensions and margins
+    # after section creation so both sections receive them.
     apply_page_format(
         document,
         formatting_profile.get("page", {})
     )
 
-    # 2. Apply general paragraph role formatting.
+    # 3. Apply general paragraph role formatting.
     role_rules = formatting_profile.get("role_rules", {})
 
     for paragraph in document.paragraphs:
@@ -115,7 +129,7 @@ def format_manuscript_v2(
         if rule:
             apply_role_format(paragraph, rule)
 
-    # 3. Apply journal-specific reference formatting.
+    # 4. Apply journal-specific reference formatting.
     reference_report = None
 
     if reference_rules:
@@ -124,7 +138,7 @@ def format_manuscript_v2(
             formatting_rules=reference_rules
         )
 
-    # 4. Save the final formatted document.
+    # 5. Save the final formatted document.
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -132,5 +146,6 @@ def format_manuscript_v2(
 
     return {
         "output_file": str(output),
+        "section_management": section_report,
         "reference_formatting": reference_report
     }
