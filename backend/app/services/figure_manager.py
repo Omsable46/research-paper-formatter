@@ -1,6 +1,21 @@
 
 EMU_PER_INCH = 914400
 
+WP_NS = (
+    "http://schemas.openxmlformats.org/"
+    "drawingml/2006/wordprocessingDrawing"
+)
+
+A_NS = (
+    "http://schemas.openxmlformats.org/"
+    "drawingml/2006/main"
+)
+
+R_NS = (
+    "http://schemas.openxmlformats.org/"
+    "officeDocument/2006/relationships"
+)
+
 
 def get_column_width(section, columns=1, spacing_inches=0.2):
     """Calculate usable width for one or more columns."""
@@ -29,9 +44,15 @@ def calculate_image_size(
     if original_width <= 0 or original_height <= 0:
         raise ValueError("Invalid image dimensions.")
 
+    if max_width <= 0:
+        raise ValueError("Maximum width must be positive.")
+
     scale = min(1.0, max_width / original_width)
 
     if max_height is not None:
+        if max_height <= 0:
+            raise ValueError("Maximum height must be positive.")
+
         scale = min(scale, max_height / original_height)
 
     return {
@@ -82,26 +103,40 @@ def inspect_figure_layout(document, columns=2, spacing_inches=0.2):
     return results
 
 
-
-def inspect_images(document, columns=2, spacing_inches=0.2):
+def _get_image_elements_in_document_order(document):
     """
-    Inspect inline and floating embedded images.
+    Return inline and floating drawings in actual document order.
+    """
+
+    body = document._element.body
+
+    return body.xpath(".//wp:inline | .//wp:anchor")
+
+
+def inspect_images(
+    document,
+    columns=2,
+    spacing_inches=0.2,
+    max_figure_height=7.2
+):
+    """
+    Inspect embedded images and recommend placement and sizing.
 
     Placement:
     - SINGLE_COLUMN
     - FULL_WIDTH
     - DEDICATED_PAGE
 
-    Resizing is recommended only when the image
-    exceeds the selected placement dimensions.
+    Resizing is proportional and never enlarges an image.
+
+    max_figure_height is a practical figure-size limit,
+    not the physical page-height limit.
     """
 
     results = []
 
-    image_elements = (
-        document.part.element.xpath(".//wp:inline")
-        + document.part.element.xpath(".//wp:anchor")
-    )
+    if not document.sections:
+        return results
 
     section = document.sections[0]
 
@@ -123,10 +158,15 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
         - section.bottom_margin.inches
     )
 
+    if max_figure_height is not None and max_figure_height <= 0:
+        raise ValueError("Maximum figure height must be positive.")
+
+    image_elements = _get_image_elements_in_document_order(document)
+
     for image_number, element in enumerate(image_elements, start=1):
 
         extent = element.find(
-            "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}extent"
+            f"{{{WP_NS}}}extent"
         )
 
         if extent is None:
@@ -139,14 +179,14 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
             continue
 
         blip = element.find(
-            ".//{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+            f".//{{{A_NS}}}blip"
         )
 
         if blip is None:
             continue
 
         relationship_id = blip.get(
-            "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+            f"{{{R_NS}}}embed"
         )
 
         if not relationship_id:
@@ -162,7 +202,7 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
         image = image_part.image
 
         doc_properties = element.find(
-            "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+            f"{{{WP_NS}}}docPr"
         )
 
         image_name = (
@@ -175,28 +215,35 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
         pixel_height = image.px_height
         image_format = image_part.content_type
 
-        # Determine placement.
+        # Determine placement independently of resizing.
         if height > usable_height:
             layout_recommendation = "DEDICATED_PAGE"
             target_width = full_width
 
-        elif width <= column_width:
-            layout_recommendation = "SINGLE_COLUMN"
-            target_width = column_width
-
-        else:
+        elif width > column_width:
             layout_recommendation = "FULL_WIDTH"
             target_width = full_width
 
-        # Calculate proportional dimensions.
+        else:
+            layout_recommendation = "SINGLE_COLUMN"
+            target_width = column_width
+
+        # Apply a practical height limit.
+        effective_max_height = usable_height
+
+        if max_figure_height is not None:
+            effective_max_height = min(
+                usable_height,
+                max_figure_height
+            )
+
         recommended = calculate_image_size(
             original_width=width,
             original_height=height,
             max_width=target_width,
-            max_height=usable_height
+            max_height=effective_max_height
         )
 
-        # Correct resizing decision.
         needs_resize = recommended["scale"] < 1.0
 
         results.append({
@@ -214,6 +261,8 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
             "full_width_limit": round(full_width, 3),
             "usable_page_height": round(usable_height, 3),
 
+            "maximum_figure_height": max_figure_height,
+
             "layout_recommendation": layout_recommendation,
 
             "needs_resize": needs_resize,
@@ -221,7 +270,7 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
             "recommended_height": recommended["height"],
             "recommended_scale": recommended["scale"],
 
-            "height_warning": height > usable_height
+            "height_warning": height > effective_max_height
         })
 
     return results

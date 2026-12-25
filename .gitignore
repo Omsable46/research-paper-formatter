@@ -7,3 +7,10 @@ storage/uploads/
 storage/outputs/
 storage/profiles/
 *.db
+# Backend generated files
+backend/venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/storage/uploads/
+backend/storage/outputs/
+backend/storage/profiles/

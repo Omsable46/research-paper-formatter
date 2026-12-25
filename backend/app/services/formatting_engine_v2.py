@@ -1,24 +1,27 @@
-
 from io import BytesIO
 from pathlib import Path
 
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+
 from app.services.adaptive_table_layout_manager import (
     apply_adaptive_layout_to_wide_tables,
 )
+from app.services.adaptive_figure_layout_manager import (
+    apply_adaptive_layout_to_figures,
+)
+from app.services.figure_caption_mapper import (
+    map_figures_to_captions,
+)
+from app.services.figure_manager import inspect_images
 
 from app.services.template_analyser_v2 import (
     classify_paragraph,
     get_alignment,
     extract_run_formatting,
 )
-
-from app.services.reference_manager import (
-    format_reference_paragraphs,
-)
-
+from app.services.reference_manager import format_reference_paragraphs
 from app.services.section_manager import manage_sections
 
 
@@ -44,7 +47,6 @@ def apply_role_format(paragraph, rule):
     for run in paragraph.runs:
         if font_name:
             run.font.name = font_name
-
         if font_size:
             run.font.size = Pt(font_size)
 
@@ -56,19 +58,12 @@ def apply_page_format(document, page_profile):
         return
 
     for index, section in enumerate(document.sections):
-        template_section = sections[
-            min(index, len(sections) - 1)
-        ]
+        template_section = sections[min(index, len(sections) - 1)]
 
-        section.page_width = Inches(
-            template_section["width_inches"]
-        )
-        section.page_height = Inches(
-            template_section["height_inches"]
-        )
+        section.page_width = Inches(template_section["width_inches"])
+        section.page_height = Inches(template_section["height_inches"])
 
         margins = template_section["margins_inches"]
-
         section.top_margin = Inches(margins["top"])
         section.bottom_margin = Inches(margins["bottom"])
         section.left_margin = Inches(margins["left"])
@@ -81,83 +76,80 @@ def format_manuscript_v2(
     output_path: str,
     reference_rules: dict = None
 ):
-    """
-    Format a manuscript using extracted journal rules.
-
-    Processing order:
-    1. Create the front-matter and main-content sections.
-    2. Apply journal page settings.
-    3. Apply paragraph role formatting.
-    4. Apply reference-specific formatting.
-    5. Save the formatted manuscript.
-    """
-
     if not formatting_profile:
         raise ValueError("Formatting profile is empty.")
 
     document = Document(BytesIO(manuscript_bytes))
 
-    # 1. Create one-column front matter and
-    # two-column main content.
-    section_report = manage_sections(
-        document,
-        columns=2
-    )
+    # 1. Establish front matter and main content sections.
+    section_report = manage_sections(document, columns=2)
 
-        # Automatically move oversized tables into full-width sections.
+    # 2. Process wide tables first.
     table_layout_report = apply_adaptive_layout_to_wide_tables(
         document,
         columns=2,
         spacing_inches=0.2,
     )
-
     print("Adaptive table layout:", table_layout_report)
-    # 2. Apply journal page dimensions and margins
-    # after section creation so both sections receive them.
-    apply_page_format(
+
+    # 3. Recalculate figure positions after table section changes.
+    figure_mapping_report = map_figures_to_captions(document)
+    figure_mappings = figure_mapping_report.get("figure_mappings", [])
+
+    image_reports = inspect_images(
         document,
-        formatting_profile.get("page", {})
+        columns=2,
+        spacing_inches=0.2,
     )
 
-    # 3. Apply general paragraph role formatting.
+    # 4. Apply figure resizing and full-width sections.
+    figure_layout_report = apply_adaptive_layout_to_figures(
+        document=document,
+        figure_mappings=figure_mappings,
+        image_reports=image_reports,
+        columns=2,
+    )
+    print("Adaptive figure layout:", figure_layout_report)
+
+    # 5. Apply page dimensions and margins.
+    apply_page_format(document, formatting_profile.get("page", {}))
+
+    # 6. Apply paragraph role formatting.
     role_rules = formatting_profile.get("role_rules", {})
 
     for paragraph in document.paragraphs:
-
         if not paragraph.text.strip():
             continue
 
         runs = extract_run_formatting(paragraph)
-
         role = classify_paragraph(
             paragraph.text,
             get_alignment(paragraph),
-            runs
+            runs,
         )
 
         rule = role_rules.get(role)
-
         if rule:
             apply_role_format(paragraph, rule)
 
-    # 4. Apply journal-specific reference formatting.
+    # 7. Apply reference formatting.
     reference_report = None
-
     if reference_rules:
         reference_report = format_reference_paragraphs(
             document,
-            formatting_rules=reference_rules
+            formatting_rules=reference_rules,
         )
 
-    # 5. Save the final formatted document.
+    # 8. Save output.
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-
     document.save(str(output))
 
     return {
         "output_file": str(output),
         "section_management": section_report,
         "adaptive_table_layout": table_layout_report,
-        "reference_formatting": reference_report
+        "figure_mapping": figure_mapping_report,
+        "figure_layout": figure_layout_report,
+        "reference_formatting": reference_report,
     }

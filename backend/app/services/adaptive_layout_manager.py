@@ -1,4 +1,3 @@
-
 from copy import deepcopy
 
 from docx.oxml import OxmlElement
@@ -7,7 +6,8 @@ from docx.text.paragraph import Paragraph
 
 
 def set_section_columns(section_properties, columns):
-    """Set the number of columns in section properties."""
+    if columns < 1:
+        raise ValueError("Columns must be at least 1.")
 
     cols = section_properties.find(qn("w:cols"))
 
@@ -19,8 +19,6 @@ def set_section_columns(section_properties, columns):
 
 
 def set_continuous_section(section_properties):
-    """Set the section break type to continuous."""
-
     section_type = section_properties.find(qn("w:type"))
 
     if section_type is None:
@@ -30,65 +28,67 @@ def set_continuous_section(section_properties):
     section_type.set(qn("w:val"), "continuous")
 
 
+def _get_paragraph_section_properties(paragraph):
+    paragraph_properties = paragraph._p.pPr
+
+    if paragraph_properties is None:
+        return None
+
+    return paragraph_properties.find(qn("w:sectPr"))
+
+
 def add_section_boundary_after(document, paragraph, columns):
-    """
-    End the current section after a paragraph.
-
-    The new section starts with the following document element.
-    Existing page dimensions and margins are preserved.
-    """
-
     paragraph_properties = paragraph._p.get_or_add_pPr()
 
     if paragraph_properties.find(qn("w:sectPr")) is not None:
         raise ValueError(
-            "A section break already exists after this paragraph."
+            "A section boundary already exists after this paragraph."
         )
 
     body = document._element.body
-    final_section_properties = body.sectPr
+    elements = list(body.iterchildren())
 
-    # Clone the current final section settings.
-    new_section_properties = deepcopy(
-        final_section_properties
-    )
+    try:
+        position = elements.index(paragraph._p)
+    except ValueError:
+        raise ValueError("Paragraph does not belong to this document.")
 
-    set_section_columns(
-        new_section_properties,
-        columns
-    )
+    inherited = None
 
-    set_continuous_section(
-        new_section_properties
-    )
+    for element in reversed(elements[:position + 1]):
+        if element.tag.endswith("}p"):
+            current = _get_paragraph_section_properties(
+                Paragraph(element, document)
+            )
 
-    # Attach the section properties to this paragraph.
-    paragraph_properties.append(
-        new_section_properties
-    )
+            if current is not None:
+                inherited = current
+                break
+
+    if inherited is None:
+        inherited = body.sectPr
+
+    new_properties = deepcopy(inherited)
+
+    set_section_columns(new_properties, columns)
+    set_continuous_section(new_properties)
+
+    paragraph_properties.append(new_properties)
+
+    return new_properties
 
 
 def apply_adaptive_figure_layout(
     document,
     figure_body_position,
     caption_body_position,
-    restore_columns=2
+    restore_columns=2,
 ):
-    """
-    Place an inline figure and its caption in a
-    temporary one-column continuous section.
-
-    Layout:
-    1. Content before figure: restore_columns
-    2. Figure and caption: one column
-    3. Content after caption: restore_columns
-
-    This function modifies the supplied document.
-    Always test on a copy.
-    """
-
     body = document._element.body
     elements = list(body.iterchildren())
+
+    if restore_columns < 1:
+        raise ValueError("restore_columns must be at least 1.")
 
     if not (
         0 <= figure_body_position < len(elements)
@@ -97,9 +97,7 @@ def apply_adaptive_figure_layout(
         raise IndexError("Invalid document body position.")
 
     if caption_body_position <= figure_body_position:
-        raise ValueError(
-            "Caption must appear after the figure."
-        )
+        raise ValueError("Caption must appear after the figure.")
 
     figure_element = elements[figure_body_position]
     caption_element = elements[caption_body_position]
@@ -110,70 +108,61 @@ def apply_adaptive_figure_layout(
     if not caption_element.tag.endswith("}p"):
         raise ValueError("Caption must be a paragraph.")
 
-    figure_paragraph = Paragraph(
-        figure_element,
-        document
+    if figure_body_position == 0:
+        raise ValueError("No preceding paragraph exists.")
+
+    previous_element = elements[figure_body_position - 1]
+
+    if not previous_element.tag.endswith("}p"):
+        raise ValueError(
+            "The element before the figure is not a paragraph."
+        )
+
+    previous_paragraph = Paragraph(previous_element, document)
+    figure_paragraph = Paragraph(figure_element, document)
+    caption_paragraph = Paragraph(caption_element, document)
+
+    for paragraph in (previous_paragraph, figure_paragraph):
+        if _get_paragraph_section_properties(paragraph) is not None:
+            raise ValueError(
+                "An existing section boundary conflicts before the figure."
+            )
+
+    existing_caption_boundary = _get_paragraph_section_properties(
+        caption_paragraph
     )
 
-    caption_paragraph = Paragraph(
-        caption_element,
-        document
-    )
-
-    # Confirm that the target paragraph contains an image.
-    if not (
-        figure_element.xpath(".//wp:inline//a:blip")
-        or figure_element.xpath(".//wp:anchor//a:blip")
-    ):
-        raise ValueError(
-            "No embedded image found at the specified position."
-        )
-
-    if figure_paragraph._p.get_or_add_pPr().find(
-        qn("w:sectPr")
-    ) is not None:
-        raise ValueError(
-            "Figure paragraph already has a section boundary."
-        )
-
-    if caption_paragraph._p.get_or_add_pPr().find(
-        qn("w:sectPr")
-    ) is not None:
-        raise ValueError(
-            "Caption paragraph already has a section boundary."
-        )
-
-    # Keep the figure paragraph and caption together
-    # where Word's pagination engine allows it.
     figure_paragraph.paragraph_format.keep_with_next = True
+    caption_paragraph.paragraph_format.keep_together = True
 
-    # Boundary 1:
-    # End the preceding two-column section before the figure.
+    # Start the figure section in the normal two-column layout.
     add_section_boundary_after(
         document,
-        Paragraph(elements[figure_body_position - 1], document),
-        columns=restore_columns
+        previous_paragraph,
+        columns=restore_columns,
     )
 
-    # Boundary 2:
-    # End the one-column section after the caption.
-    add_section_boundary_after(
-        document,
-        caption_paragraph,
-        columns=1
-    )
+    # Reuse an existing caption boundary, or create one if absent.
+    if existing_caption_boundary is not None:
+        set_section_columns(existing_caption_boundary, 1)
+        set_continuous_section(existing_caption_boundary)
+    else:
+        add_section_boundary_after(
+            document,
+            caption_paragraph,
+            columns=1,
+        )
 
-    # Final section:
-    # Restore the normal two-column layout.
-    set_section_columns(
-        body.sectPr,
-        restore_columns
-    )
+    # Restore normal columns after the figure section.
+    set_section_columns(body.sectPr, restore_columns)
 
     return {
         "status": "success",
         "figure_body_position": figure_body_position,
         "caption_body_position": caption_body_position,
         "figure_section_columns": 1,
-        "restored_columns": restore_columns
+        "restored_columns": restore_columns,
+        "reused_existing_caption_boundary": (
+            existing_caption_boundary is not None
+        ),
     }
