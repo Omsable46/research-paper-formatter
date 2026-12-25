@@ -5,6 +5,9 @@ from pathlib import Path
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from app.services.adaptive_table_layout_manager import (
+    apply_adaptive_layout_to_wide_tables,
+)
 
 from app.services.template_analyser_v2 import (
     classify_paragraph,
@@ -101,6 +104,14 @@ def format_manuscript_v2(
         columns=2
     )
 
+        # Automatically move oversized tables into full-width sections.
+    table_layout_report = apply_adaptive_layout_to_wide_tables(
+        document,
+        columns=2,
+        spacing_inches=0.2,
+    )
+
+    print("Adaptive table layout:", table_layout_report)
     # 2. Apply journal page dimensions and margins
     # after section creation so both sections receive them.
     apply_page_format(
@@ -147,5 +158,6 @@ def format_manuscript_v2(
     return {
         "output_file": str(output),
         "section_management": section_report,
+        "adaptive_table_layout": table_layout_report,
         "reference_formatting": reference_report
     }

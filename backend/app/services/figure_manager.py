@@ -63,12 +63,19 @@ def inspect_figure_layout(document, columns=2, spacing_inches=0.2):
             - section.right_margin.inches
         )
 
+        usable_height = (
+            page_height
+            - section.top_margin.inches
+            - section.bottom_margin.inches
+        )
+
         results.append({
             "section": index,
-            "page_width": round(page_width, 2),
-            "page_height": round(page_height, 2),
-            "single_column_width": round(single_column_width, 2),
-            "full_width": round(full_width, 2),
+            "page_width": round(page_width, 3),
+            "page_height": round(page_height, 3),
+            "single_column_width": round(single_column_width, 3),
+            "full_width": round(full_width, 3),
+            "usable_height": round(usable_height, 3),
             "columns": columns
         })
 
@@ -77,7 +84,17 @@ def inspect_figure_layout(document, columns=2, spacing_inches=0.2):
 
 
 def inspect_images(document, columns=2, spacing_inches=0.2):
-    """Inspect inline and floating images without modifying the document."""
+    """
+    Inspect inline and floating embedded images.
+
+    Placement:
+    - SINGLE_COLUMN
+    - FULL_WIDTH
+    - DEDICATED_PAGE
+
+    Resizing is recommended only when the image
+    exceeds the selected placement dimensions.
+    """
 
     results = []
 
@@ -100,6 +117,12 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
         - section.right_margin.inches
     )
 
+    usable_height = (
+        section.page_height.inches
+        - section.top_margin.inches
+        - section.bottom_margin.inches
+    )
+
     for image_number, element in enumerate(image_elements, start=1):
 
         extent = element.find(
@@ -115,24 +138,10 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
         if width <= 0 or height <= 0:
             continue
 
-        # Extract image name.
-        doc_properties = element.find(
-            "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
-        )
-
-        image_name = (
-            doc_properties.get("name", f"Image {image_number}")
-            if doc_properties is not None
-            else f"Image {image_number}"
-        )
-
-        
-        # Extract embedded image information.
         blip = element.find(
             ".//{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
         )
 
-        # Ignore shapes that do not contain an embedded image.
         if blip is None:
             continue
 
@@ -152,65 +161,67 @@ def inspect_images(document, columns=2, spacing_inches=0.2):
 
         image = image_part.image
 
-        image_format = image_part.content_type
-
-        # Use actual pixel dimensions, not EMU dimensions.
-        pixel_width = image.px_width
-        pixel_height = image.px_height
-
-
-        # Calculate recommended dimensions for one-column placement.
-        
-        # Calculate usable page height.
-        usable_height = (
-            section.page_height.inches
-            - section.top_margin.inches
-            - section.bottom_margin.inches
+        doc_properties = element.find(
+            "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
         )
 
-        # Decide the appropriate image placement.
-        if width <= column_width:
+        image_name = (
+            doc_properties.get("name", f"Image {image_number}")
+            if doc_properties is not None
+            else f"Image {image_number}"
+        )
+
+        pixel_width = image.px_width
+        pixel_height = image.px_height
+        image_format = image_part.content_type
+
+        # Determine placement.
+        if height > usable_height:
+            layout_recommendation = "DEDICATED_PAGE"
+            target_width = full_width
+
+        elif width <= column_width:
             layout_recommendation = "SINGLE_COLUMN"
             target_width = column_width
 
-        elif width <= full_width:
+        else:
             layout_recommendation = "FULL_WIDTH"
             target_width = full_width
 
-        else:
-            layout_recommendation = "RESIZE_REQUIRED"
-            target_width = full_width
-
+        # Calculate proportional dimensions.
         recommended = calculate_image_size(
-            width,
-            height,
-            target_width,
+            original_width=width,
+            original_height=height,
+            max_width=target_width,
             max_height=usable_height
         )
 
-        # Flag unusually tall images for manual layout review.
-        height_warning = height > usable_height
+        # Correct resizing decision.
+        needs_resize = recommended["scale"] < 1.0
 
-
-
-
-        
         results.append({
-            "image_number": image_number,
+            "image_number": len(results) + 1,
             "name": image_name,
+
             "display_width": round(width, 3),
             "display_height": round(height, 3),
+
             "pixel_width": pixel_width,
             "pixel_height": pixel_height,
             "format": image_format,
+
             "single_column_limit": round(column_width, 3),
             "full_width_limit": round(full_width, 3),
-            "needs_resize": width > column_width,
+            "usable_page_height": round(usable_height, 3),
+
+            "layout_recommendation": layout_recommendation,
+
+            "needs_resize": needs_resize,
             "recommended_width": recommended["width"],
             "recommended_height": recommended["height"],
             "recommended_scale": recommended["scale"],
-            "layout_recommendation": layout_recommendation,
-            "height_warning": height_warning,
-            "usable_page_height": round(usable_height, 3)
+
+            "height_warning": height > usable_height
         })
+
     return results

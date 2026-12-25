@@ -1,6 +1,8 @@
 
 import re
 
+from docx.text.paragraph import Paragraph
+
 
 CAPTION_PATTERN = re.compile(
     r"^\s*(figure|fig\.?|table)\s*"
@@ -22,10 +24,7 @@ def identify_caption_type(text):
 
     label = match.group(1).lower()
 
-    if label.startswith("fig"):
-        return "FIGURE"
-
-    if label == "figure":
+    if label.startswith("fig") or label == "figure":
         return "FIGURE"
 
     if label == "table":
@@ -50,52 +49,33 @@ def count_images(paragraph):
         + paragraph._p.xpath(".//wp:anchor")
     )
 
-    count = 0
-
-    for element in image_elements:
-        embedded_images = element.xpath(".//a:blip")
-
-        if embedded_images:
-            count += len(embedded_images)
-
-    return count
+    return sum(
+        len(element.xpath(".//a:blip"))
+        for element in image_elements
+    )
 
 
 def get_document_objects(document):
-    """
-    Collect embedded image paragraphs and table positions.
-
-    Uses the underlying document body order so tables and
-    paragraphs can be located in their actual sequence.
-    """
+    """Collect embedded image paragraphs and table positions."""
 
     objects = []
-
     body = document._element.body
 
     paragraph_index = 0
     table_index = 0
 
-    for element in body.iterchildren():
+    for position, element in enumerate(body.iterchildren()):
 
         if element.tag.endswith("}p"):
 
-            image_count = 0
-
-            image_elements = (
-                element.xpath(".//wp:inline")
-                + element.xpath(".//wp:anchor")
-            )
-
-            for image_element in image_elements:
-                image_count += len(
-                    image_element.xpath(".//a:blip")
-                )
+            paragraph = Paragraph(element, document)
+            image_count = count_images(paragraph)
 
             if image_count:
                 objects.append({
                     "object_type": "FIGURE",
                     "paragraph_index": paragraph_index,
+                    "body_position": position,
                     "object_count": image_count
                 })
 
@@ -106,6 +86,7 @@ def get_document_objects(document):
             objects.append({
                 "object_type": "TABLE",
                 "table_index": table_index,
+                "body_position": position,
                 "object_count": 1
             })
 
@@ -114,20 +95,20 @@ def get_document_objects(document):
     return objects
 
 
-
-
 def map_objects_to_captions(document, search_distance=4):
     """
-    Map figures and tables to nearby captions using one
-    consistent document-body position system.
-    """
+    Map figures and tables to nearby captions.
 
-    from docx.text.paragraph import Paragraph
-    from docx.table import Table
+    Preferred caption positions:
+    - Figure: caption after the image.
+    - Table: caption before the table.
+
+    If no preferred caption exists, the mapper checks
+    the opposite direction within the search distance.
+    """
 
     body = document._element.body
 
-    ordered_elements = []
     figure_objects = []
     table_objects = []
     figure_captions = []
@@ -136,19 +117,12 @@ def map_objects_to_captions(document, search_distance=4):
     paragraph_index = 0
     table_index = 0
 
-    # Build a single ordered sequence of paragraphs and tables.
+    # Collect objects and captions in document-body order.
     for position, element in enumerate(body.iterchildren()):
 
         if element.tag.endswith("}p"):
 
             paragraph = Paragraph(element, document)
-
-            ordered_elements.append({
-                "type": "PARAGRAPH",
-                "position": position,
-                "paragraph_index": paragraph_index
-            })
-
             image_count = count_images(paragraph)
 
             if image_count:
@@ -183,36 +157,63 @@ def map_objects_to_captions(document, search_distance=4):
                 "table_index": table_index
             })
 
-            ordered_elements.append({
-                "type": "TABLE",
-                "position": position,
-                "table_index": table_index
-            })
-
             table_index += 1
 
-    def match_caption(object_position, candidates, used):
+    def match_caption(
+        object_position,
+        candidates,
+        used_positions,
+        preferred_direction
+    ):
         available = []
 
         for caption in candidates:
 
             caption_position = caption["position"]
 
-            if caption_position in used:
+            if caption_position in used_positions:
                 continue
 
-            distance = abs(caption_position - object_position)
+            distance = abs(
+                caption_position - object_position
+            )
 
-            if distance <= search_distance:
-                available.append((distance, caption))
+            if distance == 0 or distance > search_distance:
+                continue
+
+            if preferred_direction == "AFTER":
+                correct_direction = (
+                    caption_position > object_position
+                )
+            else:
+                correct_direction = (
+                    caption_position < object_position
+                )
+
+            # Prefer the expected caption direction first.
+            direction_penalty = 0 if correct_direction else 1
+
+            available.append((
+                direction_penalty,
+                distance,
+                caption_position,
+                caption
+            ))
 
         if not available:
             return None
 
-        available.sort(key=lambda item: item[0])
+        available.sort(
+            key=lambda item: (
+                item[0],
+                item[1],
+                item[2]
+            )
+        )
 
-        return available[0][1]
+        return available[0][3]
 
+    # Match figures. Figure captions usually follow images.
     figure_results = []
     used_figure_captions = set()
 
@@ -221,7 +222,8 @@ def map_objects_to_captions(document, search_distance=4):
         selected = match_caption(
             figure["position"],
             figure_captions,
-            used_figure_captions
+            used_figure_captions,
+            preferred_direction="AFTER"
         )
 
         if selected:
@@ -239,9 +241,17 @@ def map_objects_to_captions(document, search_distance=4):
             "caption_position": (
                 selected["position"] if selected else None
             ),
-            "status": "MATCHED" if selected else "CAPTION_NOT_FOUND"
+            "caption_direction": (
+                "AFTER"
+                if selected and selected["position"] > figure["position"]
+                else "BEFORE" if selected else None
+            ),
+            "status": (
+                "MATCHED" if selected else "CAPTION_NOT_FOUND"
+            )
         })
 
+    # Match tables. Table captions usually precede tables.
     table_results = []
     used_table_captions = set()
 
@@ -250,7 +260,8 @@ def map_objects_to_captions(document, search_distance=4):
         selected = match_caption(
             table["position"],
             table_captions,
-            used_table_captions
+            used_table_captions,
+            preferred_direction="BEFORE"
         )
 
         if selected:
@@ -267,10 +278,62 @@ def map_objects_to_captions(document, search_distance=4):
             "caption_position": (
                 selected["position"] if selected else None
             ),
-            "status": "MATCHED" if selected else "CAPTION_NOT_FOUND"
+            "caption_direction": (
+                "BEFORE"
+                if selected and selected["position"] < table["position"]
+                else "AFTER" if selected else None
+            ),
+            "status": (
+                "MATCHED" if selected else "CAPTION_NOT_FOUND"
+            )
         })
 
+        
+    # Preserve the original report format for existing tests
+    # while exposing the newer detailed mapping structure.
+
+    legacy_mappings = []
+
+    for item in figure_results:
+        legacy_mappings.append({
+            "image_paragraph": item["object_paragraph"],
+            "image_position": item["object_position"],
+            "image_count": item["object_count"],
+            "caption": item["caption"],
+            "caption_paragraph": item["caption_paragraph"],
+            "caption_position": item["caption_position"],
+            "paragraph_distance": (
+                abs(
+                    item["object_paragraph"]
+                    - item["caption_paragraph"]
+                )
+                if item["caption_paragraph"] is not None
+                else None
+            ),
+            "status": item["status"]
+        })
+
+    unmatched_figures = sum(
+        item["status"] == "CAPTION_NOT_FOUND"
+        for item in figure_results
+    )
+
+    matched_figures = sum(
+        item["status"] == "MATCHED"
+        for item in figure_results
+    )
+
     return {
+        # Legacy fields
+        "total_image_paragraphs": len(figure_objects),
+        "total_images": sum(
+            item["image_count"] for item in figure_objects
+        ),
+        "matched": matched_figures,
+        "unmatched": unmatched_figures,
+        "mappings": legacy_mappings,
+
+        # New fields
         "total_figures": len(figure_objects),
         "total_embedded_images": sum(
             item["image_count"] for item in figure_objects
@@ -278,6 +341,28 @@ def map_objects_to_captions(document, search_distance=4):
         "total_figure_captions": len(figure_captions),
         "total_tables": len(table_objects),
         "total_table_captions": len(table_captions),
+        "matched_figures": matched_figures,
+        "matched_tables": sum(
+            item["status"] == "MATCHED"
+            for item in table_results
+        ),
+        "unmatched_figure_captions": [
+            caption for caption in figure_captions
+            if caption["position"] not in used_figure_captions
+        ],
+        "unmatched_table_captions": [
+            caption for caption in table_captions
+            if caption["position"] not in used_table_captions
+        ],
         "figure_mappings": figure_results,
         "table_mappings": table_results
     }
+
+
+
+# Backward-compatible function name.
+def map_figures_to_captions(document, search_distance=4):
+    return map_objects_to_captions(
+        document,
+        search_distance=search_distance
+    )
