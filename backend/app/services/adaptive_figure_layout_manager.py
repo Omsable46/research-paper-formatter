@@ -73,69 +73,91 @@ def apply_adaptive_layout_to_figures(
     image_reports,
     columns=2,
 ):
-    """
-    Apply image sizing and adaptive section layouts.
+    """Apply image sizing and layout once per captioned figure group.
 
-    Drawing elements are matched using embedded-image relationships,
-    excluding decorative shapes.
+    The caption mapper returns one mapping per paragraph containing images,
+    while image inspection returns one report per embedded image.  Use each
+    mapping's ``object_count`` to associate the corresponding consecutive
+    image reports with that paragraph.  A full-width section is created once
+    for the paragraph group, not once per image in that paragraph.
     """
 
     picture_elements = get_embedded_picture_elements(document)
 
-    reports_by_number = {
-        report["image_number"]: report
-        for report in image_reports
-    }
+    if len(picture_elements) != len(image_reports):
+        return [{
+            "status": "skipped",
+            "reason": (
+                "Image inspection and embedded-picture counts differ; "
+                "no figures were modified."
+            ),
+            "embedded_picture_count": len(picture_elements),
+            "image_report_count": len(image_reports),
+        }]
+
+    expected_images = sum(
+        max(1, int(mapping.get("object_count", 1)))
+        for mapping in figure_mappings
+    )
+
+    if expected_images != len(image_reports):
+        return [{
+            "status": "skipped",
+            "reason": (
+                "Caption mappings do not account for every embedded image; "
+                "no figures were modified."
+            ),
+            "mapped_image_count": expected_images,
+            "image_report_count": len(image_reports),
+        }]
 
     results = []
+    image_offset = 0
 
-    # Process from the end of the document backwards.
-    for image_number, mapping in reversed(
-        list(enumerate(figure_mappings, start=1))
-    ):
-        report = reports_by_number.get(image_number)
+    # Process groups from the end of the document backwards so section
+    # boundaries inserted for later figures do not invalidate earlier ones.
+    groups = []
+    for mapping in figure_mappings:
+        count = max(1, int(mapping.get("object_count", 1)))
+        groups.append((mapping, image_offset, count))
+        image_offset += count
 
-        if report is None:
-            continue
+    for mapping, offset, count in reversed(groups):
+        group_reports = image_reports[offset:offset + count]
+        group_elements = picture_elements[offset:offset + count]
 
-        drawing_position = image_number - 1
+        for report, drawing_element in zip(group_reports, group_elements):
+            if report.get("needs_resize"):
+                resize_figure(
+                    drawing_element,
+                    report["recommended_width"],
+                    report["recommended_height"],
+                )
 
-        if drawing_position >= len(picture_elements):
-            results.append({
-                "image_number": image_number,
-                "figure_caption": mapping.get("caption"),
-                "status": "skipped",
-                "reason": "Embedded picture element not found",
-            })
-            continue
-
-        drawing_element = picture_elements[drawing_position]
-
-        if report["needs_resize"]:
-            resize_figure(
-                drawing_element,
-                report["recommended_width"],
-                report["recommended_height"],
-            )
+        full_width_required = any(
+            report.get("layout_recommendation") == "FULL_WIDTH"
+            for report in group_reports
+        )
 
         action = (
             "resized_only"
-            if report["needs_resize"]
+            if any(report.get("needs_resize") for report in group_reports)
             else "unchanged"
         )
 
-        if report["layout_recommendation"] == "FULL_WIDTH":
-
+        layout_result = None
+        if full_width_required:
             figure_position = mapping.get("object_position")
             caption_position = mapping.get("caption_position")
 
             if figure_position is None or caption_position is None:
-                results.append({
-                    "image_number": image_number,
-                    "figure_caption": mapping.get("caption"),
-                    "status": "skipped",
-                    "reason": "Figure or caption position missing",
-                })
+                for report in group_reports:
+                    results.append({
+                        "image_number": report["image_number"],
+                        "figure_caption": mapping.get("caption"),
+                        "status": "skipped",
+                        "reason": "Figure or caption position missing",
+                    })
                 continue
 
             layout_result = apply_adaptive_figure_layout(
@@ -144,15 +166,20 @@ def apply_adaptive_layout_to_figures(
                 caption_body_position=caption_position,
                 restore_columns=columns,
             )
-
             action = "full_width_section"
 
-        results.append({
-            "image_number": image_number,
-            "figure_caption": mapping.get("caption"),
-            "layout": report["layout_recommendation"],
-            "action": action,
-            "status": "success",
-        })
+        for report in group_reports:
+            results.append({
+                "image_number": report["image_number"],
+                "figure_caption": mapping.get("caption"),
+                "layout": report.get("layout_recommendation"),
+                "action": action,
+                "group_image_count": count,
+                "section_layout": layout_result,
+                "status": "success",
+            })
 
+    # Keep output in original image order even though mutations were applied
+    # from the end of the document backwards.
+    results.sort(key=lambda item: item.get("image_number", 0))
     return results
