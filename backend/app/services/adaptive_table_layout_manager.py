@@ -213,17 +213,14 @@ def apply_adaptive_table_layout(
     previous_paragraph = Paragraph(previous_element, document)
     caption_paragraph = Paragraph(caption_element, document)
 
+    # Keep the caption attached to the table that follows it.
     caption_paragraph.paragraph_format.keep_with_next = True
+    caption_paragraph.paragraph_format.keep_together = True
 
-    if (
-        previous_paragraph._p.get_or_add_pPr().find(
-            qn("w:sectPr")
-        ) is not None
-        or caption_paragraph._p.get_or_add_pPr().find(
-            qn("w:sectPr")
-        ) is not None
-    ):
-        raise ValueError("Existing section boundary found.")
+    # Prevent the caption from being orphaned at the bottom of a page.
+    caption_paragraph.paragraph_format.widow_control = True
+
+
 
     add_section_boundary_after(
         document,
@@ -338,15 +335,7 @@ def apply_adaptive_layout_to_wide_tables(
                 document,
             )
 
-            if (
-                previous_paragraph._p.get_or_add_pPr().find(
-                    qn("w:sectPr")
-                ) is not None
-                or caption_paragraph._p.get_or_add_pPr().find(
-                    qn("w:sectPr")
-                ) is not None
-            ):
-                raise ValueError("Existing section boundary found.")
+
 
             caption_paragraph.paragraph_format.keep_with_next = True
 
@@ -672,6 +661,28 @@ def adjust_table_column_widths(document):
 
             for cell, width in zip(cells, new_widths):
                 set_width(cell, width)
+
+        # Prevent individual table rows from splitting across pages.
+        for row_index, row in enumerate(rows):
+            tr_pr = row.find(qn("w:trPr"))
+
+            if tr_pr is None:
+                tr_pr = OxmlElement("w:trPr")
+                row.insert(0, tr_pr)
+
+            cant_split = tr_pr.find(qn("w:cantSplit"))
+
+            if cant_split is None:
+                cant_split = OxmlElement("w:cantSplit")
+                tr_pr.append(cant_split)
+
+            # Repeat the first row as the table header on subsequent pages.
+            if row_index == 0:
+                table_header = tr_pr.find(qn("w:tblHeader"))
+
+                if table_header is None:
+                    table_header = OxmlElement("w:tblHeader")
+                    tr_pr.append(table_header)
         # Improve header readability and numeric alignment
         if column_count == 7:
             header_cells = rows[0].findall(qn("w:tc"))
@@ -751,3 +762,14 @@ def adjust_table_column_widths(document):
                             if keep_together is None:
                                 keep_together = OxmlElement("w:keepLines")
                                 paragraph_properties.append(keep_together)
+
+        reports.append({
+            "table": table_index,
+            "status": "adjusted",
+            "column_widths_inches": [
+                round(width / TWIPS_PER_INCH, 3)
+                for width in new_widths
+            ],
+        })
+
+    return reports

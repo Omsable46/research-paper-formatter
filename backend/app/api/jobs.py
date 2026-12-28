@@ -38,7 +38,7 @@ from app.services.document_preservation_validator import (
     compare_document_objects
 )
 
-
+from app.services.ai_analysis_service import analyse_with_ai
 router = APIRouter()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -90,8 +90,20 @@ def analyse_job(job_id: str):
         sample_bytes = sample_path.read_bytes()
         manuscript_bytes = manuscript_path.read_bytes()
 
+        # 1. Extract journal formatting evidence
         template_profile = analyse_journal_template_v2(sample_bytes)
+
+        # 2. Analyse manuscript structure and content
         manuscript_analysis = analyse_manuscript(manuscript_bytes)
+
+        # 3. Compare both documents using local Qwen AI
+        ai_formatting_plan = analyse_with_ai(
+            template_profile=template_profile,
+            manuscript_analysis=manuscript_analysis,
+        )
+
+        # Keep AI recommendations separate from detected template rules.
+        template_profile["ai_formatting_plan"] = ai_formatting_plan
 
         updated_job = update_job(
             job_id,
@@ -107,7 +119,8 @@ def analyse_job(job_id: str):
             "job_id": job_id,
             "job_status": updated_job["status"],
             "template_profile": template_profile,
-            "manuscript_analysis": manuscript_analysis
+            "manuscript_analysis": manuscript_analysis,
+            "ai_formatting_plan": ai_formatting_plan
         }
 
     except Exception as exc:
@@ -187,17 +200,24 @@ def format_job(job_id: str):
         sample_bytes = sample_path.read_bytes()
         manuscript_bytes = manuscript_path.read_bytes()
 
-        # 4. Analyse journal reference formatting
+                # 4. Analyse journal reference formatting.
+        # Reference analysis is non-blocking: preserve original references
+        # when the journal's reference style cannot be detected.
         reference_result = analyse_reference_template(sample_bytes)
 
-        if not reference_result.get("success"):
-            raise ValueError(
-                "Reference formatting analysis failed: "
-                + reference_result.get("error", "Unknown error.")
+        reference_warning = None
+
+        if reference_result.get("success"):
+            reference_rules = reference_result.get("formatting_rules")
+        else:
+            reference_rules = None
+            reference_warning = reference_result.get(
+                "error",
+                "Reference formatting could not be detected."
             )
 
-        reference_rules = reference_result["formatting_rules"]
-
+        reference_result["applied"] = bool(reference_rules)
+        reference_result["warning"] = reference_warning
         # 5. Format manuscript
         format_result = format_manuscript_v2(
             manuscript_bytes=manuscript_bytes,
@@ -231,7 +251,11 @@ def format_job(job_id: str):
 
         formatting_report = {
             "formatting": format_result,
-            "reference_analysis": reference_result,
+            "ai_analysis": formatting_profile.get("ai_formatting_plan"),
+                        "reference_analysis": reference_result,
+            "warnings": (
+                [reference_warning] if reference_warning else []
+            ),
             "content_integrity": integrity_report,
             "document_preservation": preservation_report,
             "overall_validation": (

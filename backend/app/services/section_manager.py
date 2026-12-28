@@ -61,6 +61,7 @@ def apply_two_column_layout(document, start_index):
     """
     Keep content before start_index in one column
     and content from start_index onward in two columns.
+    Reuse an existing section break when present.
     """
     paragraphs = document.paragraphs
 
@@ -69,28 +70,21 @@ def apply_two_column_layout(document, start_index):
 
     previous_paragraph = paragraphs[start_index - 1]
     previous_p = previous_paragraph._p
-
-    # The paragraph before the target heading ends the first section.
     p_pr = previous_p.get_or_add_pPr()
 
-    if p_pr.find(qn("w:sectPr")) is not None:
-        raise ValueError(
-            "A section break already exists at this location."
-        )
+    existing_sect_pr = p_pr.find(qn("w:sectPr"))
+    final_sect_pr = document._element.body.sectPr
 
-    body = document._element.body
-    final_sect_pr = body.sectPr
+    if existing_sect_pr is not None:
+        set_column_count(existing_sect_pr, 1)
+        set_column_count(final_sect_pr, 2)
+        return True
 
-    # Preserve the existing page setup in both sections.
     first_section_sect_pr = deepcopy(final_sect_pr)
 
-    # First section: one column.
     set_column_count(first_section_sect_pr, 1)
-
-    # Second section: two columns.
     set_column_count(final_sect_pr, 2)
 
-    # Attach the first section properties to the preceding paragraph.
     p_pr.append(first_section_sect_pr)
 
     return True

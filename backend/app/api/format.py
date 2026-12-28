@@ -61,19 +61,14 @@ async def format_document(
             journal_bytes
         )
 
-        if not reference_result.get("success"):
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "Could not extract reference formatting rules: "
-                    + reference_result.get(
-                        "error",
-                        "Unknown reference analysis error."
-                    )
-                )
+        if reference_result.get("success"):
+            reference_rules = reference_result["formatting_rules"]
+        else:
+            reference_rules = None
+            print(
+                "Reference formatting skipped:",
+                reference_result.get("error", "Unknown analysis error.")
             )
-
-        reference_rules = reference_result["formatting_rules"]
 
         # 3. Generate output filename.
         output_filename = f"formatted_{uuid4().hex}.docx"

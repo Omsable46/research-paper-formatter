@@ -1,3 +1,4 @@
+
 from copy import deepcopy
 
 from docx.oxml import OxmlElement
@@ -38,20 +39,23 @@ def _get_paragraph_section_properties(paragraph):
 
 
 def add_section_boundary_after(document, paragraph, columns):
+    """
+    Add a section boundary after a paragraph.
+    Reuse an existing boundary instead of creating duplicates.
+    """
+
     paragraph_properties = paragraph._p.get_or_add_pPr()
 
-    if paragraph_properties.find(qn("w:sectPr")) is not None:
-        raise ValueError(
-            "A section boundary already exists after this paragraph."
-        )
+    existing = paragraph_properties.find(qn("w:sectPr"))
+
+    if existing is not None:
+        set_section_columns(existing, columns)
+        set_continuous_section(existing)
+        return existing
 
     body = document._element.body
     elements = list(body.iterchildren())
-
-    try:
-        position = elements.index(paragraph._p)
-    except ValueError:
-        raise ValueError("Paragraph does not belong to this document.")
+    position = elements.index(paragraph._p)
 
     inherited = None
 
@@ -78,38 +82,49 @@ def add_section_boundary_after(document, paragraph, columns):
     return new_properties
 
 
+def _get_body_paragraph(document, position):
+    elements = list(document._element.body.iterchildren())
+
+    if not 0 <= position < len(elements):
+        raise IndexError("Invalid document body position.")
+
+    element = elements[position]
+
+    if not element.tag.endswith("}p"):
+        raise ValueError("Expected a paragraph at this position.")
+
+    return Paragraph(element, document)
+
+
 def apply_adaptive_figure_layout(
     document,
     figure_body_position,
     caption_body_position,
     restore_columns=2,
 ):
-    body = document._element.body
-    elements = list(body.iterchildren())
+    """
+    Place a full-width figure between normal multi-column sections.
+
+    The boundary before the figure preserves the normal column layout.
+    The boundary after its caption ends the single-column figure section.
+    """
 
     if restore_columns < 1:
         raise ValueError("restore_columns must be at least 1.")
+
+    if caption_body_position <= figure_body_position:
+        raise ValueError("Caption must appear after the figure.")
+
+    elements = list(document._element.body.iterchildren())
+
+    if figure_body_position == 0:
+        raise ValueError("No preceding paragraph exists.")
 
     if not (
         0 <= figure_body_position < len(elements)
         and 0 <= caption_body_position < len(elements)
     ):
         raise IndexError("Invalid document body position.")
-
-    if caption_body_position <= figure_body_position:
-        raise ValueError("Caption must appear after the figure.")
-
-    figure_element = elements[figure_body_position]
-    caption_element = elements[caption_body_position]
-
-    if not figure_element.tag.endswith("}p"):
-        raise ValueError("Figure must be inside a paragraph.")
-
-    if not caption_element.tag.endswith("}p"):
-        raise ValueError("Caption must be a paragraph.")
-
-    if figure_body_position == 0:
-        raise ValueError("No preceding paragraph exists.")
 
     previous_element = elements[figure_body_position - 1]
 
@@ -118,43 +133,38 @@ def apply_adaptive_figure_layout(
             "The element before the figure is not a paragraph."
         )
 
+    figure_paragraph = _get_body_paragraph(
+        document, figure_body_position
+    )
+
+    caption_paragraph = _get_body_paragraph(
+        document, caption_body_position
+    )
+
     previous_paragraph = Paragraph(previous_element, document)
-    figure_paragraph = Paragraph(figure_element, document)
-    caption_paragraph = Paragraph(caption_element, document)
 
-    for paragraph in (previous_paragraph, figure_paragraph):
-        if _get_paragraph_section_properties(paragraph) is not None:
-            raise ValueError(
-                "An existing section boundary conflicts before the figure."
-            )
+    # The preceding section remains in the normal column layout.
+    add_section_boundary_after(
+        document,
+        previous_paragraph,
+        restore_columns,
+    )
 
-    existing_caption_boundary = _get_paragraph_section_properties(
-        caption_paragraph
+    # End the single-column figure section after its caption.
+    add_section_boundary_after(
+        document,
+        caption_paragraph,
+        1,
+    )
+
+    # Restore normal columns for the final document section.
+    set_section_columns(
+        document._element.body.sectPr,
+        restore_columns,
     )
 
     figure_paragraph.paragraph_format.keep_with_next = True
     caption_paragraph.paragraph_format.keep_together = True
-
-    # Start the figure section in the normal two-column layout.
-    add_section_boundary_after(
-        document,
-        previous_paragraph,
-        columns=restore_columns,
-    )
-
-    # Reuse an existing caption boundary, or create one if absent.
-    if existing_caption_boundary is not None:
-        set_section_columns(existing_caption_boundary, 1)
-        set_continuous_section(existing_caption_boundary)
-    else:
-        add_section_boundary_after(
-            document,
-            caption_paragraph,
-            columns=1,
-        )
-
-    # Restore normal columns after the figure section.
-    set_section_columns(body.sectPr, restore_columns)
 
     return {
         "status": "success",
@@ -162,7 +172,4 @@ def apply_adaptive_figure_layout(
         "caption_body_position": caption_body_position,
         "figure_section_columns": 1,
         "restored_columns": restore_columns,
-        "reused_existing_caption_boundary": (
-            existing_caption_boundary is not None
-        ),
     }
