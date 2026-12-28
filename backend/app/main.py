@@ -6,6 +6,7 @@ from app.api.upload import router as upload_router
 from app.api.template import router as template_router
 from app.api.manuscript import router as manuscript_router
 from app.api.format import router as format_router
+from app.api.jobs import router as jobs_router
 app = FastAPI(
     title="Research Paper Formatter",
     description="Automated journal-style research paper formatting system",
@@ -57,3 +58,8 @@ app.include_router(
 )
 
 app.include_router(format_router, prefix="/api", tags=["Document Formatting"])
+app.include_router(
+    jobs_router,
+    prefix="/api",
+    tags=["Job Processing"]
+)

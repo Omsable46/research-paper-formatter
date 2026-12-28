@@ -7,6 +7,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from app.services.adaptive_table_layout_manager import (
     apply_adaptive_layout_to_wide_tables,
+    adjust_table_column_widths,
 )
 from app.services.adaptive_figure_layout_manager import (
     apply_adaptive_layout_to_figures,
@@ -114,6 +115,9 @@ def format_manuscript_v2(
     # 5. Apply page dimensions and margins.
     apply_page_format(document, formatting_profile.get("page", {}))
 
+    # 5.1 Adjust table column widths after final page dimensions.
+    table_width_report = adjust_table_column_widths(document)
+    print("Table width adjustment:", table_width_report)
     # 6. Apply paragraph role formatting.
     role_rules = formatting_profile.get("role_rules", {})
 
@@ -152,4 +156,5 @@ def format_manuscript_v2(
         "figure_mapping": figure_mapping_report,
         "figure_layout": figure_layout_report,
         "reference_formatting": reference_report,
+        "table_width_adjustment": table_width_report,
     }

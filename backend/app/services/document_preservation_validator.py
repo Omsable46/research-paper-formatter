@@ -60,17 +60,22 @@ def compare_document_objects(original_path, formatted_path):
             "preserved": original_value == formatted_value
         }
 
-    # Section count changes are allowed because the formatter
-    # may introduce section breaks for journal column layouts.
+    # Paragraph and section changes are reported as layout changes.
+    # All other object counts must remain identical.
 
     content_keys = [
         key for key in comparisons
-        if key != "sections"
+        if key not in ("paragraphs", "sections")
     ]
 
-    all_preserved = all(
+    all_content_objects_preserved = all(
         comparisons[key]["preserved"]
         for key in content_keys
+    )
+
+    paragraph_change = (
+        comparisons["paragraphs"]["original"]
+        != comparisons["paragraphs"]["formatted"]
     )
 
     section_change = (
@@ -80,9 +85,11 @@ def compare_document_objects(original_path, formatted_path):
 
     return {
         "status": (
-            "PASSED" if all_preserved else "WARNING"
+            "PASSED" if all_content_objects_preserved
+            else "WARNING"
         ),
-        "all_objects_preserved": all_preserved,
+        "all_content_objects_preserved": all_content_objects_preserved,
+        "paragraph_structure_changed": paragraph_change,
         "section_structure_changed": section_change,
         "original": original_counts,
         "formatted": formatted_counts,

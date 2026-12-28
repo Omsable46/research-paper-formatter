@@ -1,4 +1,3 @@
-
 #root {
   width: 100%;
 }
@@ -10,7 +9,7 @@
 }
 
 .navbar {
-  height: 72px;
+  min-height: 72px;
   padding: 0 8%;
   display: flex;
   align-items: center;
@@ -92,11 +91,13 @@
   font-size: 15px;
 }
 
-.upload-section {
+.upload-section,
+.results-section {
   background: white;
   border: 1px solid #e8ebf1;
   border-radius: 15px;
   padding: 35px;
+  margin-bottom: 25px;
   box-shadow: 0 12px 35px rgba(31, 47, 78, 0.04);
 }
 
@@ -118,24 +119,39 @@
   font-size: 13px;
 }
 
-.step-label {
+.step-label,
+.success-label {
   color: #7086a8;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 1px;
 }
 
-.upload-grid {
+.success-label {
+  color: #16845e;
+  background: #e9f8f1;
+  padding: 8px 12px;
+  border-radius: 20px;
+}
+
+.upload-grid,
+.analysis-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
 }
 
-.upload-card {
+.upload-card,
+.analysis-card {
   border: 1px dashed #bdc9db;
   border-radius: 12px;
   padding: 25px;
   min-width: 0;
+}
+
+.analysis-card {
+  border-style: solid;
+  background: #fbfcfe;
 }
 
 .card-top {
@@ -188,6 +204,11 @@
   display: none;
 }
 
+.upload-button:has(input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .file-name {
   margin-top: 14px;
   color: #718096;
@@ -200,25 +221,111 @@
   margin-top: 30px;
 }
 
-.analyse-button {
+.analyse-button,
+.download-button {
+  display: inline-block;
   border: none;
   border-radius: 8px;
   background: #263d68;
   color: white;
-  padding: 15px 28px;
-  font-size: 14px;
+  padding: 14px 24px;
+  font-size: 13px;
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
+  transition: background 0.2s, opacity 0.2s;
 }
 
-.analyse-button:hover {
+.analyse-button:hover,
+.download-button:hover {
   background: #3d5887;
+}
+
+.analyse-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.message,
+.error-message {
+  font-size: 13px;
+  margin-top: 15px;
 }
 
 .message {
   color: #395781;
+}
+
+.error-message {
+  color: #c03939;
+}
+
+.analysis-card h3,
+.validation-result h3 {
+  margin: 0 0 18px;
+  font-size: 16px;
+}
+
+.analysis-card p,
+.validation-result p {
+  color: #68778c;
   font-size: 13px;
-  margin-top: 15px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.analysis-card strong {
+  color: #263d68;
+}
+
+.job-information {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 25px;
+  padding: 14px;
+  background: #f4f6fa;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.job-information span {
+  color: #718096;
+  font-weight: 700;
+}
+
+.job-information code {
+  overflow-wrap: anywhere;
+  color: #395781;
+}
+
+.validation-result {
+  background: #f6f8fc;
+  padding: 22px;
+  border-radius: 10px;
+  margin-top: 20px;
+}
+
+.validation-result strong {
+  color: #16845e;
+}
+
+.download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 25px;
+}
+
+.download-button.secondary {
+  background: #edf2fa;
+  color: #263d68;
+}
+
+.download-button.secondary:hover {
+  background: #dfe8f5;
 }
 
 .features {
@@ -255,11 +362,13 @@ footer {
 
 @media (max-width: 650px) {
   .upload-grid,
+  .analysis-grid,
   .features {
     grid-template-columns: 1fr;
   }
 
-  .upload-section {
+  .upload-section,
+  .results-section {
     padding: 20px;
   }
 
@@ -275,5 +384,13 @@ footer {
 
   .navbar {
     padding: 0 5%;
+  }
+
+  .download-actions {
+    flex-direction: column;
+  }
+
+  .download-button {
+    text-align: center;
   }
 }

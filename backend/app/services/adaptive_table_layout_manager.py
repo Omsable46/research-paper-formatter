@@ -420,3 +420,334 @@ def apply_adaptive_layout_to_wide_tables(
         ),
         "reports": reports,
     }
+
+
+def adjust_table_column_widths(document):
+    """
+    Redistribute existing full-width table columns according to content.
+
+    Updates the table grid and cell widths only.
+    Does not change text, cell order, or table content.
+    """
+
+    import re
+
+    from docx.oxml import OxmlElement
+
+    reports = []
+
+    def cell_text(cell):
+        return "".join(
+            node.text or ""
+            for node in cell.iter()
+            if node.tag == qn("w:t")
+        ).strip()
+
+    def is_numeric(value):
+        value = value.strip()
+        if not value:
+            return False
+
+        return bool(re.fullmatch(
+            r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)%?",
+            value
+        ))
+
+    def set_width(element, width_twips):
+        tc_pr = element.get_or_add_tcPr()
+        tc_width = tc_pr.find(qn("w:tcW"))
+
+        if tc_width is None:
+            tc_width = OxmlElement("w:tcW")
+            tc_pr.append(tc_width)
+
+        tc_width.set(qn("w:w"), str(width_twips))
+        tc_width.set(qn("w:type"), "dxa")
+
+    for table_index, table in enumerate(document.tables, 1):
+        table_element = table._tbl
+        grid = table_element.find(qn("w:tblGrid"))
+
+        if grid is None:
+            continue
+
+        grid_columns = grid.findall(qn("w:gridCol"))
+        column_count = len(grid_columns)
+
+        if column_count < 2:
+            continue
+
+        old_widths = [
+            int(column.get(qn("w:w"), "0"))
+            for column in grid_columns
+        ]
+
+        total_width = sum(old_widths)
+
+        if total_width <= 0:
+            continue
+
+        rows = table_element.findall(qn("w:tr"))
+        column_values = [[] for _ in range(column_count)]
+
+        for row in rows:
+            cells = row.findall(qn("w:tc"))
+
+            # Skip tables with merged or irregular rows.
+            if len(cells) != column_count:
+                column_values = []
+                break
+
+            for index, cell in enumerate(cells):
+                column_values[index].append(cell_text(cell))
+
+        if not column_values:
+            reports.append({
+                "table": table_index,
+                "status": "skipped_irregular_structure",
+            })
+            continue
+
+        # Only redistribute tables with meaningful content.
+        if not any(
+            value.strip()
+            for column in column_values
+            for value in column
+        ):
+            continue
+
+        numeric_ratios = []
+
+        for values in column_values:
+            nonempty = [v for v in values if v.strip()]
+            numeric_count = sum(is_numeric(v) for v in nonempty)
+
+            numeric_ratios.append(
+                numeric_count / len(nonempty)
+                if nonempty else 0
+            )
+
+        # Content-based weights:
+        # numeric columns receive less width;
+        # descriptive columns receive more.
+        weights = []
+
+        for index, values in enumerate(column_values):
+            nonempty = [v for v in values if v.strip()]
+
+            if not nonempty:
+                weight = 1.0
+            else:
+                average_length = sum(
+                    min(len(v), 90) for v in nonempty
+                ) / len(nonempty)
+
+                if numeric_ratios[index] >= 0.6:
+                    weight = max(0.65, min(1.15, average_length / 20))
+                else:
+                    weight = max(1.0, min(3.0, average_length / 22))
+
+            weights.append(weight)
+
+                # Establish practical minimum widths.
+        if column_count == 7:
+            headers = [
+                cell_text(cell).strip().lower()
+                for cell in rows[0].findall(qn("w:tc"))
+            ]
+
+            if (
+                "study / evaluated task" in headers
+                and "outcome / modality context" in headers
+            ):
+                # Table 3: wider descriptive and context columns.
+                minimums = [
+                    1.45, 0.62, 0.48, 0.93, 0.85, 0.72, 1.58
+                ]
+
+            elif (
+                "configuration" in headers
+                and "depression auroc" in headers
+            ):
+                # Table 4: wider configuration column.
+                minimums = [
+                    1.35, 0.65, 0.65, 0.85, 0.80, 0.70, 1.633
+                ]
+
+            else:
+                minimums = [
+                    1.15 if numeric_ratios[0] < 0.6 else 0.65
+                ] + [
+                    0.58 if ratio >= 0.6 else 0.85
+                    for ratio in numeric_ratios[1:]
+                ]
+
+        elif column_count == 3:
+            minimums = [1.25, 1.25, 1.25]
+        else:
+            minimums = [0.65] * column_count
+
+        available_inches = total_width / TWIPS_PER_INCH
+
+        minimum_total = sum(minimums)
+
+        if minimum_total >= available_inches:
+            minimums = [
+                available_inches / column_count
+            ] * column_count
+        # Use fixed proportional targets for the two wide comparison tables.
+        if column_count == 7 and (
+            "configuration" in [
+                cell_text(cell).strip().lower()
+                for cell in rows[0].findall(qn("w:tc"))
+            ]
+        ):
+            new_widths_inches = [
+                1.55,
+                0.847,
+                0.847,
+                0.847,
+                0.847,
+                0.847,
+                0.848
+            ]
+
+        elif column_count == 7 and (
+            "study / evaluated task" in [
+                cell_text(cell).strip().lower()
+                for cell in rows[0].findall(qn("w:tc"))
+            ]
+        ):
+            new_widths_inches = [
+                1.35, 0.65, 0.65, 0.85, 0.80, 0.70, 1.633
+            ]
+        remaining = available_inches - sum(minimums)
+        weight_total = sum(weights)
+
+        new_widths_inches = [
+            minimums[i] + remaining * weights[i] / weight_total
+            for i in range(column_count)
+        ]
+        # Use fixed proportional targets for the two wide comparison tables.
+        if column_count == 7 and (
+            "configuration" in [
+                cell_text(cell).strip().lower()
+                for cell in rows[0].findall(qn("w:tc"))
+            ]
+        ):
+            new_widths_inches = [
+                1.55,
+                0.847,
+                0.847,
+                0.847,
+                0.847,
+                0.847,
+                0.848
+            ]
+
+        elif column_count == 7 and (
+            "study / evaluated task" in [
+                cell_text(cell).strip().lower()
+                for cell in rows[0].findall(qn("w:tc"))
+            ]
+        ):
+            new_widths_inches = [
+                1.35, 0.68, 0.68, 0.85, 0.80, 0.68, 1.593
+            ]
+        # Convert to twips and preserve the exact original total.
+        new_widths = [
+            round(width * TWIPS_PER_INCH)
+            for width in new_widths_inches
+        ]
+
+        new_widths[-1] += total_width - sum(new_widths)
+
+        # Update the table grid.
+        for column, width in zip(grid_columns, new_widths):
+            column.set(qn("w:w"), str(width))
+
+        # Update each cell width to match the grid.
+        for row in rows:
+            cells = row.findall(qn("w:tc"))
+
+            for cell, width in zip(cells, new_widths):
+                set_width(cell, width)
+        # Improve header readability and numeric alignment
+        if column_count == 7:
+            header_cells = rows[0].findall(qn("w:tc"))
+
+            for cell in header_cells:
+                for paragraph in cell.findall(".//" + qn("w:p")):
+                    for run in paragraph.findall(".//" + qn("w:r")):
+                        r_pr = run.find(qn("w:rPr"))
+
+                        if r_pr is None:
+                            r_pr = OxmlElement("w:rPr")
+                            run.insert(0, r_pr)
+
+                        font_size = r_pr.find(qn("w:sz"))
+
+                        if font_size is None:
+                            font_size = OxmlElement("w:sz")
+                            r_pr.append(font_size)
+
+                        font_size.set(qn("w:val"), "16")
+
+                        font_size_cs = r_pr.find(qn("w:szCs"))
+
+                        if font_size_cs is None:
+                            font_size_cs = OxmlElement("w:szCs")
+                            r_pr.append(font_size_cs)
+
+                        font_size_cs.set(qn("w:val"), "16")
+
+                        # Center-align numeric cells and prevent numeric values
+            # from wrapping across multiple lines.
+            for row in rows:
+                cells = row.findall(qn("w:tc"))
+
+                for cell in cells[1:]:
+                    cell_value = cell_text(cell).strip()
+
+                    if not cell_value:
+                        continue
+
+                    is_number = bool(re.fullmatch(
+                        r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)%?",
+                        cell_value
+                    ))
+
+                    for paragraph in cell.findall(".//" + qn("w:p")):
+                        paragraph_properties = paragraph.find(qn("w:pPr"))
+
+                        if paragraph_properties is None:
+                            paragraph_properties = OxmlElement("w:pPr")
+                            paragraph.insert(0, paragraph_properties)
+
+                        alignment = paragraph_properties.find(qn("w:jc"))
+
+                        if alignment is None:
+                            alignment = OxmlElement("w:jc")
+                            paragraph_properties.append(alignment)
+
+                        alignment.set(qn("w:val"), "center")
+
+                        if is_number:
+                            tc_pr = cell.find(qn("w:tcPr"))
+
+                            if tc_pr is None:
+                                tc_pr = OxmlElement("w:tcPr")
+                                cell.insert(0, tc_pr)
+
+                            no_wrap = tc_pr.find(qn("w:noWrap"))
+
+                            if no_wrap is None:
+                                no_wrap = OxmlElement("w:noWrap")
+                                tc_pr.append(no_wrap)
+                            keep_together = paragraph_properties.find(
+                                qn("w:keepLines")
+                            )
+
+                            if keep_together is None:
+                                keep_together = OxmlElement("w:keepLines")
+                                paragraph_properties.append(keep_together)

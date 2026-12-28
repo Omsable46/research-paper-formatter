@@ -1,0 +1,499 @@
+import subprocess
+import tempfile
+import shutil
+from fastapi.responses import FileResponse
+import subprocess
+import tempfile
+import shutil
+from fastapi.responses import FileResponse
+import json
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException
+
+from app.services.job_service import get_job, update_job
+
+from app.services.template_analyser_v2 import (
+    analyse_journal_template_v2
+)
+
+from app.services.manuscript_analyser import (
+    analyse_manuscript
+)
+
+from app.services.reference_template_analyser import (
+    analyse_reference_template
+)
+
+from app.services.formatting_engine_v2 import (
+    format_manuscript_v2
+)
+
+from app.services.content_integrity_validator import (
+    validate_content_integrity
+)
+
+from app.services.document_preservation_validator import (
+    compare_document_objects
+)
+
+
+router = APIRouter()
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+OUTPUT_DIR = PROJECT_ROOT / "storage" / "outputs"
+
+
+@router.post("/jobs/{job_id}/analyse")
+def analyse_job(job_id: str):
+
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    if job["status"] not in {"uploaded", "failed"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job cannot be analysed from status: {job['status']}"
+        )
+
+    sample_path = Path(job["sample_path"])
+    manuscript_path = Path(job["manuscript_path"])
+
+    if not sample_path.is_file() or not manuscript_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="One or both uploaded files are missing."
+        )
+
+    if sample_path.suffix.lower() != ".docx":
+        raise HTTPException(
+            status_code=415,
+            detail="PDF template analysis is not implemented yet."
+        )
+
+    if manuscript_path.suffix.lower() != ".docx":
+        raise HTTPException(
+            status_code=415,
+            detail="The manuscript must be a DOCX file."
+        )
+
+    update_job(
+        job_id,
+        status="analysing",
+        error_message=None
+    )
+
+    try:
+        sample_bytes = sample_path.read_bytes()
+        manuscript_bytes = manuscript_path.read_bytes()
+
+        template_profile = analyse_journal_template_v2(sample_bytes)
+        manuscript_analysis = analyse_manuscript(manuscript_bytes)
+
+        updated_job = update_job(
+            job_id,
+            status="analysed",
+            template_profile=template_profile,
+            manuscript_analysis=manuscript_analysis,
+            error_message=None
+        )
+
+        return {
+            "status": "success",
+            "message": "Journal template and manuscript analysis completed.",
+            "job_id": job_id,
+            "job_status": updated_job["status"],
+            "template_profile": template_profile,
+            "manuscript_analysis": manuscript_analysis
+        }
+
+    except Exception as exc:
+        update_job(
+            job_id,
+            status="failed",
+            error_message=f"{type(exc).__name__}: {str(exc)}"
+        )
+
+        raise HTTPException(
+            status_code=422,
+            detail=f"Document analysis failed: {type(exc).__name__}"
+        )
+
+
+@router.post("/jobs/{job_id}/format")
+def format_job(job_id: str):
+
+    # 1. Retrieve job
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    if job["status"] not in {"analysed", "formatted"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job must be analysed before formatting. Current status: {job['status']}"
+        )
+
+    sample_path = Path(job["sample_path"])
+    manuscript_path = Path(job["manuscript_path"])
+
+    if not sample_path.is_file() or not manuscript_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="One or both original documents are missing."
+        )
+
+    if sample_path.suffix.lower() != ".docx":
+        raise HTTPException(
+            status_code=415,
+            detail="Only DOCX journal samples are currently supported."
+        )
+
+    if manuscript_path.suffix.lower() != ".docx":
+        raise HTTPException(
+            status_code=415,
+            detail="The manuscript must be a DOCX file."
+        )
+
+    # 2. Retrieve saved template profile
+    try:
+        formatting_profile = json.loads(job["template_profile"])
+    except (TypeError, json.JSONDecodeError):
+        raise HTTPException(
+            status_code=422,
+            detail="Saved template profile is missing or invalid. Analyse the job again."
+        )
+
+    if not formatting_profile:
+        raise HTTPException(
+            status_code=422,
+            detail="Saved template profile is empty."
+        )
+
+    update_job(
+        job_id,
+        status="formatting",
+        error_message=None
+    )
+
+    output_path = OUTPUT_DIR / f"formatted_{uuid4().hex}.docx"
+
+    try:
+        # 3. Read original documents
+        sample_bytes = sample_path.read_bytes()
+        manuscript_bytes = manuscript_path.read_bytes()
+
+        # 4. Analyse journal reference formatting
+        reference_result = analyse_reference_template(sample_bytes)
+
+        if not reference_result.get("success"):
+            raise ValueError(
+                "Reference formatting analysis failed: "
+                + reference_result.get("error", "Unknown error.")
+            )
+
+        reference_rules = reference_result["formatting_rules"]
+
+        # 5. Format manuscript
+        format_result = format_manuscript_v2(
+            manuscript_bytes=manuscript_bytes,
+            formatting_profile=formatting_profile,
+            output_path=str(output_path),
+            reference_rules=reference_rules
+        )
+
+        generated_path = Path(format_result["output_file"])
+
+        if not generated_path.is_file():
+            raise RuntimeError("Formatted DOCX was not generated.")
+
+        # 6. Validate exact content preservation
+        integrity_report = validate_content_integrity(
+            str(manuscript_path),
+            str(generated_path)
+        )
+
+        # 7. Validate document object preservation
+        preservation_report = compare_document_objects(
+            str(manuscript_path),
+            str(generated_path)
+        )
+
+        # 8. Build formatting report
+        validation_passed = (
+            integrity_report["all_content_preserved"]
+            and preservation_report["all_content_objects_preserved"]
+        )
+
+        formatting_report = {
+            "formatting": format_result,
+            "reference_analysis": reference_result,
+            "content_integrity": integrity_report,
+            "document_preservation": preservation_report,
+            "overall_validation": (
+                "PASSED" if validation_passed else "WARNING"
+            )
+        }
+
+        # 9. Save job result
+        updated_job = update_job(
+            job_id,
+            status="formatted",
+            output_path=str(generated_path.resolve()),
+            formatting_report=formatting_report,
+            error_message=None
+        )
+
+        return {
+            "status": "success",
+            "message": (
+                "Formatting completed."
+                if validation_passed
+                else "Formatting completed with preservation warnings."
+            ),
+            "job_id": job_id,
+            "job_status": updated_job["status"],
+            "output_filename": generated_path.name,
+            "output_path": str(generated_path.resolve()),
+            "validation_status": formatting_report["overall_validation"],
+            "content_integrity": integrity_report,
+            "document_preservation": preservation_report,
+            "formatting_report": formatting_report
+        }
+
+    except Exception as exc:
+        output_path.unlink(missing_ok=True)
+
+        update_job(
+            job_id,
+            status="failed",
+            error_message=f"{type(exc).__name__}: {str(exc)}"
+        )
+
+        raise HTTPException(
+            status_code=422,
+            detail=f"Document formatting failed: {type(exc).__name__}: {str(exc)}"
+        )
+
+
+def _get_formatted_output(job):
+    """Return a validated formatted DOCX path."""
+    output_value = job.get("output_path")
+
+    if not output_value:
+        raise HTTPException(
+            status_code=404,
+            detail="Formatted document is not available."
+        )
+
+    output_path = Path(output_value).resolve()
+    output_root = OUTPUT_DIR.resolve()
+
+    if not output_path.is_relative_to(output_root):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid output file location."
+        )
+
+    if not output_path.is_file() or output_path.suffix.lower() != ".docx":
+        raise HTTPException(
+            status_code=404,
+            detail="Formatted DOCX file is missing."
+        )
+
+    return output_path
+
+
+@router.get("/jobs/{job_id}")
+def get_job_status(job_id: str):
+    """Return safe job status without exposing local filesystem paths."""
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    return {
+        "job_id": job_id,
+        "status": job["status"],
+        "has_formatted_document": bool(job.get("output_path")),
+        "has_preview": bool(job.get("preview_path")),
+        "error_message": job.get("error_message")
+    }
+
+
+@router.get("/jobs/{job_id}/download")
+def download_formatted_document(job_id: str):
+    """Download the formatted editable DOCX."""
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    if job["status"] != "formatted":
+        raise HTTPException(
+            status_code=409,
+            detail="The document has not been formatted successfully."
+        )
+
+    output_path = _get_formatted_output(job)
+
+    return FileResponse(
+        path=str(output_path),
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "wordprocessingml.document"
+        ),
+        filename=output_path.name
+    )
+
+
+@router.get("/jobs/{job_id}/report")
+def get_formatting_report(job_id: str):
+    """Retrieve the saved formatting and validation report."""
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    report_value = job.get("formatting_report")
+
+    if not report_value:
+        raise HTTPException(
+            status_code=404,
+            detail="Formatting report is not available."
+        )
+
+    try:
+        report = (
+            json.loads(report_value)
+            if isinstance(report_value, str)
+            else report_value
+        )
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=500,
+            detail="Saved formatting report is invalid."
+        )
+
+    return {
+        "job_id": job_id,
+        "job_status": job["status"],
+        "formatting_report": report
+    }
+
+
+@router.get("/jobs/{job_id}/preview")
+def get_pdf_preview(job_id: str):
+    """Generate a PDF preview locally with LibreOffice and return it."""
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    if job["status"] != "formatted":
+        raise HTTPException(
+            status_code=409,
+            detail="Format the manuscript before requesting its preview."
+        )
+
+    output_path = _get_formatted_output(job)
+
+    preview_value = job.get("preview_path")
+    preview_path = (
+        Path(preview_value).resolve()
+        if preview_value
+        else OUTPUT_DIR / f"{output_path.stem}.pdf"
+    )
+
+    output_root = OUTPUT_DIR.resolve()
+
+    if not preview_path.is_relative_to(output_root):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid preview file location."
+        )
+
+    # Reuse an existing preview when it is newer than the DOCX.
+    if (
+        preview_path.is_file()
+        and preview_path.stat().st_mtime >= output_path.stat().st_mtime
+    ):
+        return FileResponse(
+            path=str(preview_path),
+            media_type="application/pdf",
+            filename=preview_path.name
+        )
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="research_formatter_"
+        ) as temporary_directory:
+
+            temporary_root = Path(temporary_directory)
+            temporary_output = temporary_root / "output"
+            temporary_profile = temporary_root / "lo_profile"
+
+            temporary_output.mkdir()
+            temporary_profile.mkdir()
+
+            command = [
+                "libreoffice",
+                "--headless",
+                f"-env:UserInstallation={temporary_profile.as_uri()}",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(temporary_output),
+                str(output_path)
+            ]
+
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False
+            )
+
+            generated_pdf = temporary_output / f"{output_path.stem}.pdf"
+
+            if result.returncode != 0 or not generated_pdf.is_file():
+                raise RuntimeError(
+                    result.stderr.strip()
+                    or result.stdout.strip()
+                    or "LibreOffice did not generate the PDF."
+                )
+
+            if generated_pdf.stat().st_size == 0:
+                raise RuntimeError("Generated PDF is empty.")
+
+            shutil.copy2(generated_pdf, preview_path)
+
+        update_job(
+            job_id,
+            preview_path=str(preview_path.resolve())
+        )
+
+        return FileResponse(
+            path=str(preview_path),
+            media_type="application/pdf",
+            filename=preview_path.name
+        )
+
+    except subprocess.TimeoutExpired:
+        raise HTTPException(
+            status_code=504,
+            detail="PDF preview generation timed out."
+        )
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"PDF preview generation failed: {type(exc).__name__}"
+        )

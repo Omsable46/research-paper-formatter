@@ -256,6 +256,7 @@ def resolve_reference_alignment(alignment):
     return alignment
 
 
+
 def format_reference_paragraphs(
     document,
     formatting_rules=None,
@@ -269,43 +270,45 @@ def format_reference_paragraphs(
     """
     Apply journal-derived formatting to reference paragraphs.
 
+    Missing template properties use safe defaults.
     Existing reference text, numbering, bold and italic
     properties are preserved.
     """
 
     rules = formatting_rules or {}
 
-    font_name = rules.get("font_name", font_name)
-    font_size = rules.get("font_size_pt", font_size)
+    # Use template values when available.
+    # None means the template did not specify that property.
+    font_name = rules.get("font_name") or font_name
+    font_size = rules.get("font_size_pt")
+    if font_size is None:
+        font_size = 9
 
-    alignment = resolve_reference_alignment(
-        rules.get("alignment", alignment)
-    )
+    rule_alignment = rules.get("alignment")
+    if rule_alignment is not None:
+        alignment = rule_alignment
 
-    left_indent_inches = rules.get(
-        "left_indent_inches",
-        left_indent_inches
-    )
+    alignment = resolve_reference_alignment(alignment)
 
-    first_line_indent_inches = rules.get(
-        "first_line_indent_inches",
-        first_line_indent_inches
-    )
+    rule_left_indent = rules.get("left_indent_inches")
+    if rule_left_indent is not None:
+        left_indent_inches = rule_left_indent
 
-    space_after_pt = rules.get(
-        "space_after_pt",
-        space_after_pt
-    )
+    rule_first_line_indent = rules.get("first_line_indent_inches")
+    if rule_first_line_indent is not None:
+        first_line_indent_inches = rule_first_line_indent
+
+    rule_space_after = rules.get("space_after_pt")
+    if rule_space_after is not None:
+        space_after_pt = rule_space_after
 
     extracted = extract_reference_paragraphs(document)
 
     formatted = []
 
     for item in extracted:
-
         paragraph = item["paragraph"]
 
-        # Paragraph-level formatting
         paragraph.alignment = alignment
 
         paragraph.paragraph_format.left_indent = Inches(
@@ -322,7 +325,6 @@ def format_reference_paragraphs(
 
         # Preserve existing bold and italic properties.
         for run in paragraph.runs:
-
             run.font.name = font_name
             run.font.size = Pt(font_size)
 
@@ -340,6 +342,7 @@ def format_reference_paragraphs(
             "space_after_pt": space_after_pt
         }
     }
+
 
 
 def format_references_from_file(
