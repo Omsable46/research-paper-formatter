@@ -140,3 +140,70 @@ def test_compatibility_wrapper_exposes_footer_page_fields():
         and item["field_kind"] == "simple"
         for item in profile["page_number_fields"]
     )
+
+
+from pathlib import Path
+
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "templates"
+
+
+def test_ecti_template_detects_legacy_vml_picture():
+    from app.services.template_intelligence import analyse_template_intelligence
+
+    result = analyse_template_intelligence(
+        (FIXTURE_DIR / "ecti_cit.docx").read_bytes()
+    )
+
+    assert result["object_summary"]["legacy_vml_count"] >= 1
+    assert any(
+        item["object_type"] == "LEGACY_VML_PICTURE"
+        for item in result["visual_objects"]
+    )
+
+
+def test_ijimai_detects_text_boxes_and_compatibility_groups():
+    from app.services.template_intelligence import analyse_template_intelligence
+
+    result = analyse_template_intelligence(
+        (FIXTURE_DIR / "ijimai.docx").read_bytes()
+    )
+
+    objects = result["visual_objects"]
+
+    assert len(objects) == 9
+
+    groups = {
+        item["compatibility_group"]
+        for item in objects
+        if item.get("compatibility_group")
+    }
+
+    assert len(groups) == 3
+
+    flagged = [
+        item for item in objects
+        if item.get("possible_compatibility_duplicate")
+    ]
+
+    assert len(flagged) == 6
+
+
+def test_ijimai_detects_native_equation():
+    from app.services.template_intelligence import analyse_template_intelligence
+
+    result = analyse_template_intelligence(
+        (FIXTURE_DIR / "ijimai.docx").read_bytes()
+    )
+
+    assert result["summary"]["equation_count"] >= 1
+
+
+def test_tcsst_detects_native_equation():
+    from app.services.template_intelligence import analyse_template_intelligence
+
+    result = analyse_template_intelligence(
+        (FIXTURE_DIR / "tcsst.docx").read_bytes()
+    )
+
+    assert result["summary"]["equation_count"] >= 1

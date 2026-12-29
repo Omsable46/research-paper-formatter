@@ -391,32 +391,296 @@ def _package_visual_assets(archive):
     return images
 
 
+
 def _extract_drawing_extents(archive):
+    """Extract DrawingML, VML and native equation objects.
+
+    This is an inventory of visual objects, not a claim that every
+    embedded image is a research figure.
+    """
     drawings = []
-    for name in archive.namelist():
-        if not (name.startswith("word/") and name.endswith(".xml")):
+    objects = []
+    equations = []
+
+    drawing_index = 0
+    object_index = 0
+    equation_index = 0
+
+    for part_name in archive.namelist():
+        if not (part_name.startswith("word/") and part_name.endswith(".xml")):
             continue
+
+        part_drawing_index = 0
+
         try:
-            root = etree.fromstring(archive.read(name))
+            root = etree.fromstring(archive.read(part_name))
         except etree.XMLSyntaxError:
             continue
-        for index, drawing in enumerate(root.xpath(".//wp:inline | .//wp:anchor", namespaces=NS), 1):
+        # DrawingML inline and floating objects.
+        for drawing in root.xpath(
+            ".//wp:inline | .//wp:anchor",
+            namespaces=NS
+        ):
+            part_drawing_index += 1
+            object_index += 1
+
             extent = drawing.find(f"{{{WP_NS}}}extent")
             docpr = drawing.find(f"{{{WP_NS}}}docPr")
             graphic = drawing.find(f"{{{WP_NS}}}graphic")
             blip = drawing.find(f".//{{{A_NS}}}blip")
-            drawings.append({
-                "part": name,
-                "index": index,
-                "positioning": "floating" if etree.QName(drawing).localname == "anchor" else "inline",
+
+            text_boxes = drawing.xpath(
+                ".//*[local-name()='txbxContent']"
+            )
+            text_box_text = []
+
+            for text_box in text_boxes:
+                text = "".join(
+                    node.text or ""
+                    for node in text_box.xpath(
+                        ".//*[local-name()='t']"
+                    )
+                ).strip()
+
+                if text:
+                    text_box_text.append(text)
+
+            relationship_id = (
+                blip.get(f"{{{R_NS}}}embed")
+                or blip.get(f"{{{R_NS}}}link")
+                if blip is not None else None
+            )
+
+            if text_boxes and relationship_id:
+                object_type = "DRAWING_WITH_TEXTBOX_AND_IMAGE"
+            elif text_boxes:
+                object_type = "TEXT_BOX"
+            elif relationship_id:
+                object_type = "IMAGE"
+            elif graphic is not None:
+                object_type = "VECTOR_OR_GRAPHIC"
+            else:
+                object_type = "UNKNOWN_DRAWING"
+
+            item = {
+                "object_id": f"object_{object_index}",
+                "part": part_name,
+                "index": part_drawing_index,
+                "object_type": object_type,
+                "positioning": (
+                    "floating"
+                    if etree.QName(drawing).localname == "anchor"
+                    else "inline"
+                ),
                 "name": docpr.get("name") if docpr is not None else None,
                 "description": docpr.get("descr") if docpr is not None else None,
-                "width_inches": _emu_to_inches(extent.get("cx")) if extent is not None else None,
-                "height_inches": _emu_to_inches(extent.get("cy")) if extent is not None else None,
-                "relationship_id": blip.get(f"{{{R_NS}}}embed") if blip is not None else None,
+                "width_inches": (
+                    _emu_to_inches(extent.get("cx"))
+                    if extent is not None else None
+                ),
+                "height_inches": (
+                    _emu_to_inches(extent.get("cy"))
+                    if extent is not None else None
+                ),
+                "relationship_id": relationship_id,
+                "text_box_count": len(text_boxes),
+                "text_box_content": text_box_text,
                 "graphic_present": graphic is not None,
+                "extraction_status": "detected",
+            }
+
+            objects.append(item)
+
+            # Preserve the old drawing record structure.
+            drawings.append({
+                "part": part_name,
+                "index": drawing_index,
+                "positioning": item["positioning"],
+                "name": item["name"],
+                "description": item["description"],
+                "width_inches": item["width_inches"],
+                "height_inches": item["height_inches"],
+                "relationship_id": relationship_id,
+                "graphic_present": item["graphic_present"],
             })
-    return drawings
+
+        # Legacy VML pictures.
+        for picture in root.xpath(
+            ".//*[local-name()='pict']"
+        ):
+            object_index += 1
+
+            shape = picture.xpath(
+                ".//*[local-name()='shape']"
+            )
+            image_data = picture.xpath(
+                ".//*[local-name()='imagedata']"
+            )
+            textbox = picture.xpath(
+                ".//*[local-name()='textbox']"
+            )
+
+            relationship_id = (
+                image_data[0].get(
+                    "{http://schemas.openxmlformats.org/"
+                    "officeDocument/2006/relationships}id"
+                )
+                if image_data else None
+            )
+
+            style = shape[0].get("style") if shape else None
+            width_inches = None
+            height_inches = None
+
+            if style:
+                width_match = re.search(
+                    r"width\s*:\s*([\d.]+)\s*in",
+                    style,
+                    re.I
+                )
+                height_match = re.search(
+                    r"height\s*:\s*([\d.]+)\s*in",
+                    style,
+                    re.I
+                )
+
+                if width_match:
+                    width_inches = float(width_match.group(1))
+                if height_match:
+                    height_inches = float(height_match.group(1))
+
+            text_content = []
+
+            for box in textbox:
+                text = "".join(
+                    node.text or ""
+                    for node in box.xpath(
+                        ".//*[local-name()='t']"
+                    )
+                ).strip()
+
+                if text:
+                    text_content.append(text)
+
+            objects.append({
+                "object_id": f"object_{object_index}",
+                "part": part_name,
+                "index": object_index,
+                "object_type": (
+                    "VML_TEXT_BOX"
+                    if textbox and not image_data
+                    else "LEGACY_VML_PICTURE"
+                ),
+                "positioning": "legacy",
+                "name": shape[0].get("id") if shape else None,
+                "description": None,
+                "width_inches": width_inches,
+                "height_inches": height_inches,
+                "relationship_id": relationship_id,
+                "text_box_count": len(textbox),
+                "text_box_content": text_content,
+                "graphic_present": bool(image_data),
+                "extraction_status": "detected",
+            })
+
+        # Native Office Math equations.
+        for equation in root.xpath(
+            ".//*[local-name()='oMath']"
+        ):
+            equation_index += 1
+
+            text = "".join(
+                node.text or ""
+                for node in equation.xpath(
+                    ".//*[local-name()='t']"
+                )
+            ).strip()
+
+            equations.append({
+                "equation_id": f"equation_{equation_index}",
+                "part": part_name,
+                "text_preview": text[:200],
+                "has_content": bool(text),
+                "extraction_status": "detected",
+            })
+
+    # Identify likely DrawingML/VML compatibility pairs.
+    def normalize_text(value):
+        return re.sub(r"\s+", " ", value or "").strip().casefold()
+
+    text_box_groups = {}
+
+    for item in objects:
+        if item["object_type"] not in {
+            "TEXT_BOX",
+            "VML_TEXT_BOX"
+        }:
+            continue
+
+        content = " ".join(item.get("text_box_content", []))
+        normalized = normalize_text(content)
+
+        if not normalized:
+            continue
+
+        key = (item["part"], normalized)
+        text_box_groups.setdefault(key, []).append(item)
+
+    compatibility_group_index = 0
+
+    for group in text_box_groups.values():
+        drawingml = [
+            item for item in group
+            if item["object_type"] == "TEXT_BOX"
+        ]
+        vml = [
+            item for item in group
+            if item["object_type"] == "VML_TEXT_BOX"
+        ]
+
+        if drawingml and vml:
+            compatibility_group_index += 1
+            group_id = f"compatibility_{compatibility_group_index}"
+
+            for item in group:
+                item["compatibility_group"] = group_id
+                item["possible_compatibility_duplicate"] = True
+        else:
+            for item in group:
+                item["compatibility_group"] = None
+                item["possible_compatibility_duplicate"] = False
+
+    for item in objects:
+        item.setdefault("compatibility_group", None)
+        item.setdefault("possible_compatibility_duplicate", False)
+
+    object_counts = {}
+
+    for item in objects:
+        object_type = item["object_type"]
+        object_counts[object_type] = (
+            object_counts.get(object_type, 0) + 1
+        )
+
+    return {
+        "drawings": drawings,
+        "objects": objects,
+        "equations": equations,
+        "object_summary": {
+            "total_objects": len(objects),
+            "object_counts": object_counts,
+            "legacy_vml_count": sum(
+                item["object_type"] == "LEGACY_VML_PICTURE"
+                for item in objects
+            ),
+            "text_box_count": sum(
+                "TEXT_BOX" in item["object_type"]
+                for item in objects
+            ),
+            "equation_count": len(equations),
+        },
+    }
+
 
 def _extract_page_number_fields(archive):
     """
@@ -529,7 +793,12 @@ def analyse_template_intelligence(file_bytes: bytes) -> dict:
                             "first_page_footer", "even_page_header", "even_page_footer"):
                     tables.extend(hf[key]["tables"])
 
-            drawings = _extract_drawing_extents(archive)
+            visual_inventory = _extract_drawing_extents(archive)
+
+            drawings = visual_inventory["drawings"]
+            visual_objects = visual_inventory["objects"]
+            equations = visual_inventory["equations"]
+            object_summary = visual_inventory["object_summary"]
             page_number_fields = _extract_page_number_fields(archive)
             colors = Counter()
             fonts = Counter()
@@ -559,6 +828,9 @@ def analyse_template_intelligence(file_bytes: bytes) -> dict:
             "styles": _extract_styles(document),
             "tables": tables,
             "drawings": drawings,
+            "visual_objects": visual_objects,
+            "object_summary": object_summary,
+            "equations": equations,
             "image_assets": image_assets,
             "numbering": numbering,
             "package_inventory": xml_inventory,
@@ -575,6 +847,10 @@ def analyse_template_intelligence(file_bytes: bytes) -> dict:
                 "most_common_fonts": fonts.most_common(15),
                 "most_common_font_sizes_pt": font_sizes.most_common(15),
                 "explicit_text_colors": colors.most_common(20),
+                "visual_object_count": len(visual_objects),
+                "legacy_vml_count": object_summary["legacy_vml_count"],
+                "text_box_count": object_summary["text_box_count"],
+                "equation_count": object_summary["equation_count"],
             },
             "limitations": [
                 "Theme-based colors are reported as theme references; they are not converted to rendered RGB values.",
