@@ -556,11 +556,10 @@ def _resolve_run_formatting(
 
 
 def _extract_formatting_evidence(document):
-    """Build paragraph and run formatting evidence without changing the DOCX."""
+    """Build formatting evidence for body and table-cell paragraphs."""
     styles_root = document.styles.element
 
     doc_defaults = styles_root.find(qn("w:docDefaults"))
-
     document_default_rpr = None
 
     if doc_defaults is not None:
@@ -568,6 +567,7 @@ def _extract_formatting_evidence(document):
 
         if rpr_default is not None:
             document_default_rpr = rpr_default.find(qn("w:rPr"))
+
     styles_by_id = {
         style.get(qn("w:styleId")): style
         for style in styles_root.findall(qn("w:style"))
@@ -575,10 +575,18 @@ def _extract_formatting_evidence(document):
     }
 
     paragraphs = []
+    seen_paragraphs = set()
 
-    for paragraph_index, paragraph in enumerate(document.paragraphs):
+    def append_paragraph_evidence(paragraph, location):
+        paragraph_element = paragraph._p
+
+        if paragraph_element in seen_paragraphs:
+            return
+
+        seen_paragraphs.add(paragraph_element)
+
         if not paragraph.text.strip():
-            continue
+            return
 
         paragraph_style_id = (
             paragraph.style.style_id
@@ -600,7 +608,8 @@ def _extract_formatting_evidence(document):
             })
 
         paragraphs.append({
-            "index": paragraph_index,
+            "index": len(paragraphs),
+            "location": location,
             "text": paragraph.text[:MAX_TEXT_SAMPLE],
             "style_id": paragraph_style_id,
             "properties": _resolve_paragraph_formatting(
@@ -611,6 +620,66 @@ def _extract_formatting_evidence(document):
             "runs": runs,
         })
 
+    def process_table(table, table_location, seen_cells):
+        for row_index, row in enumerate(table.rows):
+            for column_index, cell in enumerate(row.cells):
+                cell_element = cell._tc
+
+                # Avoid processing merged cells more than once.
+                if cell_element in seen_cells:
+                    continue
+
+                seen_cells.add(cell_element)
+
+                cell_location = {
+                    **table_location,
+                    "row": row_index,
+                    "column": column_index,
+                }
+
+                for paragraph_index, paragraph in enumerate(cell.paragraphs):
+                    append_paragraph_evidence(
+                        paragraph,
+                        {
+                            **cell_location,
+                            "paragraph": paragraph_index,
+                        },
+                    )
+
+                # Recursively inspect tables nested inside this cell.
+                for nested_index, nested_table in enumerate(cell.tables):
+                    process_table(
+                        nested_table,
+                        {
+                            **cell_location,
+                            "nested_table": nested_index,
+                        },
+                        seen_cells,
+                    )
+
+    # First collect top-level body paragraphs.
+    for paragraph_index, paragraph in enumerate(document.paragraphs):
+        append_paragraph_evidence(
+            paragraph,
+            {
+                "container": "body",
+                "paragraph": paragraph_index,
+            },
+        )
+
+    # Then collect paragraphs inside top-level and nested tables.
+    seen_cells = set()
+
+    for table_index, table in enumerate(document.tables):
+        process_table(
+            table,
+            {
+                "container": "table",
+                "table": table_index,
+            },
+            seen_cells,
+        )
+
     return {
         "method": "OOXML direct formatting and style inheritance",
         "paragraphs": paragraphs,
@@ -618,10 +687,9 @@ def _extract_formatting_evidence(document):
             "Paragraph document defaults and numbering-derived paragraph properties are not yet resolved.",
             "Numbering, table-style and theme-based formatting are not yet resolved.",
             "Complex Word toggle-property interactions require additional interpretation.",
-            "Only body paragraphs are currently included in this evidence collection.",
+            "Headers and footers are not yet included in this evidence collection.",
         ],
     }
-
 
 
 def _paragraph_formatting_properties(ppr):

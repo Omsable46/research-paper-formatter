@@ -470,3 +470,219 @@ def test_formatting_evidence_does_not_invent_paragraph_properties():
     assert alignment["value"] is None
     assert alignment["status"] == "unknown"
     assert alignment["source"] is None
+
+
+def test_paragraph_formatting_resolves_based_on_style():
+    document = Document()
+
+    base_style = document.styles.add_style(
+        "ResearchParagraphBase",
+        1,  # WD_STYLE_TYPE.PARAGRAPH
+    )
+    base_style.paragraph_format.alignment = 1  # CENTER
+    base_style.paragraph_format.space_after = Pt(8)
+
+    child_style = document.styles.add_style(
+        "ResearchParagraphBody",
+        1,
+    )
+    child_style.base_style = base_style
+
+    paragraph = document.add_paragraph(
+        "Inherited paragraph formatting."
+    )
+    paragraph.style = child_style
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    item = next(
+        p for p in profile["formatting_evidence"]["paragraphs"]
+        if "Inherited paragraph formatting." in p["text"]
+    )
+
+    properties = item["properties"]
+
+    assert properties["alignment"]["value"] == "center"
+    assert properties["alignment"]["source"] == "based_on_style"
+
+    assert properties["space_after_pt"]["value"] == pytest.approx(8.0)
+    assert properties["space_after_pt"]["source"] == "based_on_style"
+
+def test_direct_paragraph_formatting_overrides_inherited_style():
+    document = Document()
+
+    base_style = document.styles.add_style(
+        "ParagraphAlignmentBase",
+        1,
+    )
+    base_style.paragraph_format.alignment = 1  # CENTER
+    base_style.paragraph_format.space_after = Pt(8)
+
+    child_style = document.styles.add_style(
+        "ParagraphAlignmentChild",
+        1,
+    )
+    child_style.base_style = base_style
+
+    paragraph = document.add_paragraph(
+        "Direct formatting override."
+    )
+    paragraph.style = child_style
+    paragraph.alignment = 2  # RIGHT
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    item = next(
+        p for p in profile["formatting_evidence"]["paragraphs"]
+        if "Direct formatting override." in p["text"]
+    )
+
+    properties = item["properties"]
+
+    assert properties["alignment"]["value"] == "right"
+    assert properties["alignment"]["source"] == "direct_formatting"
+
+    assert properties["space_after_pt"]["value"] == pytest.approx(8.0)
+    assert properties["space_after_pt"]["source"] == "based_on_style"
+
+
+def test_explicit_false_in_child_style_overrides_inherited_bold():
+    document = Document()
+
+    base_style = document.styles.add_style(
+        "BoldParagraphBase",
+        1,
+    )
+    base_style.font.bold = True
+
+    child_style = document.styles.add_style(
+        "BoldParagraphChild",
+        1,
+    )
+    child_style.base_style = base_style
+    child_style.font.bold = False
+
+    paragraph = document.add_paragraph("Explicitly not bold.")
+    paragraph.style = child_style
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    item = next(
+        p for p in profile["formatting_evidence"]["paragraphs"]
+        if "Explicitly not bold." in p["text"]
+    )
+
+    bold = item["runs"][0]["properties"]["bold"]
+
+    assert bold["value"] is False
+    assert bold["source"] == "paragraph_style"
+
+
+def test_formatting_evidence_includes_table_cell_paragraphs():
+    document = Document()
+
+    table = document.add_table(rows=1, cols=2)
+
+    first_cell = table.cell(0, 0)
+    paragraph = first_cell.paragraphs[0]
+    paragraph.add_run("Table heading").bold = True
+
+    second_cell = table.cell(0, 1)
+    second_cell.text = "Table content"
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]["paragraphs"]
+
+    heading = next(
+        item for item in evidence
+        if item["text"] == "Table heading"
+    )
+
+    content = next(
+        item for item in evidence
+        if item["text"] == "Table content"
+    )
+
+    assert heading["location"]["container"] == "table"
+    assert heading["location"]["table"] == 0
+    assert heading["location"]["row"] == 0
+    assert heading["location"]["column"] == 0
+
+    assert heading["runs"][0]["properties"]["bold"]["value"] is True
+    assert heading["runs"][0]["properties"]["bold"]["source"] == "direct_formatting"
+
+    assert content["location"]["column"] == 1
+
+def test_formatting_evidence_includes_nested_table_paragraphs():
+    document = Document()
+
+    outer_table = document.add_table(rows=1, cols=1)
+    outer_cell = outer_table.cell(0, 0)
+
+    outer_cell.paragraphs[0].add_run("Outer table content")
+
+    nested_table = outer_cell.add_table(rows=1, cols=1)
+    nested_cell = nested_table.cell(0, 0)
+
+    nested_paragraph = nested_cell.paragraphs[0]
+    nested_run = nested_paragraph.add_run("Nested table content")
+    nested_run.italic = True
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]["paragraphs"]
+
+    nested = next(
+        item for item in evidence
+        if item["text"] == "Nested table content"
+    )
+
+    assert nested["location"]["container"] == "table"
+    assert nested["location"]["table"] == 0
+    assert nested["location"]["nested_table"] == 0
+
+    assert nested["runs"][0]["properties"]["italic"]["value"] is True
+    assert nested["runs"][0]["properties"]["italic"]["source"] == "direct_formatting"
+
+
+def test_formatting_evidence_does_not_duplicate_merged_cells():
+    document = Document()
+
+    table = document.add_table(rows=2, cols=2)
+
+    merged_cell = table.cell(0, 0).merge(table.cell(0, 1))
+    merged_cell.text = "Merged heading"
+
+    table.cell(1, 0).text = "First column"
+    table.cell(1, 1).text = "Second column"
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]["paragraphs"]
+
+    merged_entries = [
+        item for item in evidence
+        if item["text"] == "Merged heading"
+    ]
+
+    assert len(merged_entries) == 1
+    assert merged_entries[0]["location"]["container"] == "table"
