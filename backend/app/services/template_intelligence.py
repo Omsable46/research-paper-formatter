@@ -326,38 +326,513 @@ def _extract_styles(document):
     return result
 
 
+def _formatting_evidence_value(value=None, source=None, xml_property=None,
+                               raw_value=None):
+    """Create a consistent, traceable formatting evidence record."""
+    if value is None:
+        return {
+            "value": None,
+            "source": None,
+            "status": "unknown",
+            "confidence": 0.0,
+            "evidence": None,
+        }
+
+    return {
+        "value": value,
+        "source": source,
+        "status": "verified",
+        "confidence": 1.0,
+        "evidence": {
+            "xml_property": xml_property,
+            "raw_value": raw_value,
+        },
+    }
+
+
+def _ooxml_on_off(element):
+    """Interpret OOXML on/off properties without treating absence as false."""
+    if element is None:
+        return None
+
+    value = element.get(qn("w:val"))
+
+    if value is None:
+        return True
+
+    return value.lower() not in {"0", "false", "off", "no"}
+
+
+def _style_inheritance_chain(style_id, styles_by_id):
+    """Return a style and its basedOn ancestors, protecting against cycles."""
+    chain = []
+    visited = set()
+    current_id = style_id
+
+    while current_id and current_id not in visited:
+        visited.add(current_id)
+        style_element = styles_by_id.get(current_id)
+
+        if style_element is None:
+            break
+
+        chain.append(style_element)
+
+        based_on = style_element.find(qn("w:basedOn"))
+        current_id = (
+            based_on.get(qn("w:val"))
+            if based_on is not None else None
+        )
+
+    return chain
+
+
+def _run_formatting_properties(rpr):
+    """Extract supported formatting properties from one rPr element."""
+    properties = {
+        "font_name": None,
+        "font_size_pt": None,
+        "bold": None,
+        "italic": None,
+        "color": None,
+    }
+
+    if rpr is None:
+        return properties
+
+    fonts = rpr.find(qn("w:rFonts"))
+    if fonts is not None:
+        font_name = (
+            fonts.get(qn("w:hAnsi"))
+            or fonts.get(qn("w:ascii"))
+            or fonts.get(qn("w:eastAsia"))
+        )
+        if font_name:
+            properties["font_name"] = {
+                "value": font_name,
+                "xml_property": "w:rFonts",
+                "raw_value": font_name,
+            }
+
+    size = rpr.find(qn("w:sz"))
+    if size is not None:
+        raw_size = size.get(qn("w:val"))
+        try:
+            properties["font_size_pt"] = {
+                "value": round(int(raw_size) / 2, 2),
+                "xml_property": "w:sz",
+                "raw_value": raw_size,
+            }
+        except (TypeError, ValueError):
+            pass
+
+    for property_name, tag in (
+        ("bold", "w:b"),
+        ("italic", "w:i"),
+    ):
+        element = rpr.find(qn(tag))
+        if element is not None:
+            properties[property_name] = {
+                "value": _ooxml_on_off(element),
+                "xml_property": tag,
+                "raw_value": element.get(qn("w:val")),
+            }
+
+    color = rpr.find(qn("w:color"))
+    if color is not None:
+        raw_color = color.get(qn("w:val"))
+        if raw_color:
+            properties["color"] = {
+                "value": raw_color,
+                "xml_property": "w:color",
+                "raw_value": raw_color,
+            }
+
+    return properties
+
+
+
+def _resolve_run_formatting(
+    run,
+    paragraph_style_id,
+    styles_by_id,
+    document_default_rpr=None,
+):
+    """Resolve direct run formatting, styles, and document defaults."""
+    property_names = (
+        "font_name",
+        "font_size_pt",
+        "bold",
+        "italic",
+        "color",
+    )
+
+    resolved = {
+        name: _formatting_evidence_value()
+        for name in property_names
+    }
+
+    # 1. Direct formatting on the run.
+    direct_properties = _run_formatting_properties(run._r.rPr)
+
+    for name, item in direct_properties.items():
+        if item is not None:
+            resolved[name] = _formatting_evidence_value(
+                value=item["value"],
+                source="direct_formatting",
+                xml_property=item["xml_property"],
+                raw_value=item["raw_value"],
+            )
+
+    # 2. Character style, followed by paragraph style.
+    character_style_id = None
+    direct_rpr = run._r.rPr
+
+    if direct_rpr is not None:
+        character_style = direct_rpr.find(qn("w:rStyle"))
+        if character_style is not None:
+            character_style_id = character_style.get(qn("w:val"))
+
+    style_chains = []
+
+    if character_style_id:
+        style_chains.append((
+            "character_style",
+            _style_inheritance_chain(character_style_id, styles_by_id),
+        ))
+
+    style_chains.append((
+        "paragraph_style",
+        _style_inheritance_chain(paragraph_style_id, styles_by_id),
+    ))
+
+    for chain_type, chain in style_chains:
+        for chain_index, style_element in enumerate(chain):
+            style_rpr = style_element.find(qn("w:rPr"))
+            style_properties = _run_formatting_properties(style_rpr)
+
+            for name, item in style_properties.items():
+                if item is None or resolved[name]["value"] is not None:
+                    continue
+
+                if chain_type == "character_style":
+                    source = (
+                        "character_style"
+                        if chain_index == 0
+                        else "based_on_style"
+                    )
+                else:
+                    source = (
+                        "paragraph_style"
+                        if chain_index == 0
+                        else "based_on_style"
+                    )
+
+                resolved[name] = _formatting_evidence_value(
+                    value=item["value"],
+                    source=source,
+                    xml_property=item["xml_property"],
+                    raw_value=item["raw_value"],
+                )
+
+    # 3. Document defaults are the final fallback.
+    default_properties = _run_formatting_properties(
+        document_default_rpr
+    )
+
+    for name, item in default_properties.items():
+        if item is None or resolved[name]["value"] is not None:
+            continue
+
+        resolved[name] = _formatting_evidence_value(
+            value=item["value"],
+            source="document_default",
+            xml_property=item["xml_property"],
+            raw_value=item["raw_value"],
+        )
+
+    return resolved
+
+
+
+def _extract_formatting_evidence(document):
+    """Build paragraph and run formatting evidence without changing the DOCX."""
+    styles_root = document.styles.element
+
+    doc_defaults = styles_root.find(qn("w:docDefaults"))
+
+    document_default_rpr = None
+
+    if doc_defaults is not None:
+        rpr_default = doc_defaults.find(qn("w:rPrDefault"))
+
+        if rpr_default is not None:
+            document_default_rpr = rpr_default.find(qn("w:rPr"))
+    styles_by_id = {
+        style.get(qn("w:styleId")): style
+        for style in styles_root.findall(qn("w:style"))
+        if style.get(qn("w:styleId"))
+    }
+
+    paragraphs = []
+
+    for paragraph_index, paragraph in enumerate(document.paragraphs):
+        if not paragraph.text.strip():
+            continue
+
+        paragraph_style_id = (
+            paragraph.style.style_id
+            if paragraph.style is not None else None
+        )
+
+        runs = []
+
+        for run_index, run in enumerate(paragraph.runs):
+            runs.append({
+                "index": run_index,
+                "text": run.text[:MAX_TEXT_SAMPLE],
+                "properties": _resolve_run_formatting(
+                    run,
+                    paragraph_style_id,
+                    styles_by_id,
+                    document_default_rpr,
+                ),
+            })
+
+        paragraphs.append({
+            "index": paragraph_index,
+            "text": paragraph.text[:MAX_TEXT_SAMPLE],
+            "style_id": paragraph_style_id,
+            "properties": _resolve_paragraph_formatting(
+                paragraph,
+                paragraph_style_id,
+                styles_by_id,
+            ),
+            "runs": runs,
+        })
+
+    return {
+        "method": "OOXML direct formatting and style inheritance",
+        "paragraphs": paragraphs,
+        "limitations": [
+            "Paragraph document defaults and numbering-derived paragraph properties are not yet resolved.",
+            "Numbering, table-style and theme-based formatting are not yet resolved.",
+            "Complex Word toggle-property interactions require additional interpretation.",
+            "Only body paragraphs are currently included in this evidence collection.",
+        ],
+    }
+
+
+
+def _paragraph_formatting_properties(ppr):
+    """Extract supported paragraph formatting from an OOXML pPr element."""
+    properties = {
+        "alignment": None,
+        "space_before_pt": None,
+        "space_after_pt": None,
+        "line_spacing": None,
+        "left_indent_pt": None,
+        "right_indent_pt": None,
+        "first_line_indent_pt": None,
+        "hanging_indent_pt": None,
+    }
+
+    if ppr is None:
+        return properties
+
+    jc = ppr.find(qn("w:jc"))
+    if jc is not None:
+        value = jc.get(qn("w:val"))
+        if value:
+            properties["alignment"] = {
+                "value": value,
+                "xml_property": "w:jc",
+                "raw_value": value,
+            }
+
+    spacing = ppr.find(qn("w:spacing"))
+    if spacing is not None:
+        for name, attribute in (
+            ("space_before_pt", "before"),
+            ("space_after_pt", "after"),
+        ):
+            raw = spacing.get(qn(f"w:{attribute}"))
+            if raw is not None:
+                try:
+                    properties[name] = {
+                        "value": round(int(raw) / 20, 2),
+                        "xml_property": f"w:spacing/@w:{attribute}",
+                        "raw_value": raw,
+                    }
+                except ValueError:
+                    pass
+
+        line = spacing.get(qn("w:line"))
+        line_rule = spacing.get(qn("w:lineRule"))
+
+        if line is not None:
+            try:
+                raw_line = int(line)
+
+                if line_rule == "auto" or line_rule is None:
+                    value = {
+                        "value": round(raw_line / 240, 3),
+                        "unit": "line_multiple",
+                    }
+                else:
+                    value = {
+                        "value": round(raw_line / 20, 2),
+                        "unit": "pt",
+                    }
+
+                properties["line_spacing"] = {
+                    **value,
+                    "xml_property": "w:spacing/@w:line",
+                    "raw_value": line,
+                }
+            except ValueError:
+                pass
+
+    indentation = ppr.find(qn("w:ind"))
+    if indentation is not None:
+        for name, attribute in (
+            ("left_indent_pt", "left"),
+            ("right_indent_pt", "right"),
+            ("first_line_indent_pt", "firstLine"),
+            ("hanging_indent_pt", "hanging"),
+        ):
+            raw = indentation.get(qn(f"w:{attribute}"))
+            if raw is not None:
+                try:
+                    properties[name] = {
+                        "value": round(int(raw) / 20, 2),
+                        "xml_property": f"w:ind/@w:{attribute}",
+                        "raw_value": raw,
+                    }
+                except ValueError:
+                    pass
+
+    return properties
+
+
+def _resolve_paragraph_formatting(paragraph, paragraph_style_id,
+                                  styles_by_id):
+    """Resolve direct paragraph formatting and paragraph-style inheritance."""
+    property_names = (
+        "alignment",
+        "space_before_pt",
+        "space_after_pt",
+        "line_spacing",
+        "left_indent_pt",
+        "right_indent_pt",
+        "first_line_indent_pt",
+        "hanging_indent_pt",
+    )
+
+    resolved = {
+        name: _formatting_evidence_value()
+        for name in property_names
+    }
+
+    # Direct paragraph formatting has highest precedence.
+    direct_properties = _paragraph_formatting_properties(
+        paragraph._p.pPr
+    )
+
+    for name, item in direct_properties.items():
+        if item is not None:
+            resolved[name] = _formatting_evidence_value(
+                value=item["value"],
+                source="direct_formatting",
+                xml_property=item["xml_property"],
+                raw_value=item["raw_value"],
+            )
+
+    # Then inspect the paragraph style and its basedOn ancestors.
+    chain = _style_inheritance_chain(
+        paragraph_style_id,
+        styles_by_id,
+    )
+
+    for chain_index, style_element in enumerate(chain):
+        style_ppr = style_element.find(qn("w:pPr"))
+        style_properties = _paragraph_formatting_properties(style_ppr)
+
+        for name, item in style_properties.items():
+            if item is None or resolved[name]["value"] is not None:
+                continue
+
+            source = (
+                "paragraph_style"
+                if chain_index == 0
+                else "based_on_style"
+            )
+
+            resolved[name] = _formatting_evidence_value(
+                value=item["value"],
+                source=source,
+                xml_property=item["xml_property"],
+                raw_value=item["raw_value"],
+            )
+
+    return resolved
+
 def _extract_numbering(document):
+    """Extract abstract numbering definitions and numbering instances."""
     try:
         root = document.part.numbering_part.element
     except (KeyError, NotImplementedError):
-        # Some valid DOCX packages omit numbering.xml entirely.
-        return {"abstract_numbering": [], "numbering_instances": []}
+        return {
+            "abstract_numbering": [],
+            "numbering_instances": [],
+        }
+
     abstract = []
+
     for item in root.findall(qn("w:abstractNum")):
         levels = []
+
         for lvl in item.findall(qn("w:lvl")):
             num_fmt = lvl.find(qn("w:numFmt"))
             lvl_text = lvl.find(qn("w:lvlText"))
+
             levels.append({
                 "level": _int_or_none(lvl.get(qn("w:ilvl"))),
-                "format": num_fmt.get(qn("w:val")) if num_fmt is not None else None,
-                "text": lvl_text.get(qn("w:val")) if lvl_text is not None else None,
+                "format": (
+                    num_fmt.get(qn("w:val"))
+                    if num_fmt is not None else None
+                ),
+                "text": (
+                    lvl_text.get(qn("w:val"))
+                    if lvl_text is not None else None
+                ),
             })
+
         abstract.append({
-            "abstract_num_id": _int_or_none(item.get(qn("w:abstractNumId"))),
+            "abstract_num_id": _int_or_none(
+                item.get(qn("w:abstractNumId"))
+            ),
             "levels": levels,
         })
+
     nums = [
         {
             "num_id": _int_or_none(n.get(qn("w:numId"))),
-            "abstract_num_id": _int_or_none(n.find(qn("w:abstractNumId")).get(qn("w:val")))
-                if n.find(qn("w:abstractNumId")) is not None else None,
+            "abstract_num_id": (
+                _int_or_none(
+                    n.find(qn("w:abstractNumId")).get(qn("w:val"))
+                )
+                if n.find(qn("w:abstractNumId")) is not None
+                else None
+            ),
         }
         for n in root.findall(qn("w:num"))
     ]
-    return {"abstract_numbering": abstract, "numbering_instances": nums}
 
-
+    return {
+        "abstract_numbering": abstract,
+        "numbering_instances": nums,
+    }
 def _xml_part_inventory(archive):
     names = [n for n in archive.namelist() if n.endswith(".xml")]
     parts = []
@@ -826,6 +1301,7 @@ def analyse_template_intelligence(file_bytes: bytes) -> dict:
             "headers_footers": header_footer,
             "page_number_fields": page_number_fields,
             "styles": _extract_styles(document),
+            "formatting_evidence": _extract_formatting_evidence(document),
             "tables": tables,
             "drawings": drawings,
             "visual_objects": visual_objects,

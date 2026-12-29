@@ -207,3 +207,266 @@ def test_tcsst_detects_native_equation():
     )
 
     assert result["summary"]["equation_count"] >= 1
+
+
+def test_formatting_evidence_reports_direct_run_formatting():
+    profile = analyse_template_intelligence(make_docx())
+
+    evidence = profile["formatting_evidence"]
+    title = next(
+        item for item in evidence["paragraphs"]
+        if "Sample Research Title" in item["text"]
+    )
+    run = title["runs"][0]
+
+    assert run["properties"]["font_name"]["value"] == "Arial"
+    assert run["properties"]["font_name"]["source"] == "direct_formatting"
+
+    assert run["properties"]["font_size_pt"]["value"] == pytest.approx(18.0)
+    assert run["properties"]["font_size_pt"]["source"] == "direct_formatting"
+
+    assert run["properties"]["bold"]["value"] is True
+    assert run["properties"]["bold"]["source"] == "direct_formatting"
+
+
+def test_formatting_evidence_resolves_based_on_style():
+    document = Document()
+
+    base_style = document.styles.add_style(
+        "ResearchBase",
+        1,  # WD_STYLE_TYPE.PARAGRAPH
+    )
+    base_style.font.name = "Cambria"
+    base_style.font.size = Pt(11)
+
+    child_style = document.styles.add_style(
+        "ResearchBody",
+        1,
+    )
+    child_style.base_style = base_style
+
+    paragraph = document.add_paragraph("Inherited formatting.")
+    paragraph.style = child_style
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Inherited formatting." in p["text"]
+    )
+
+    run = item["runs"][0]
+
+    assert run["properties"]["font_name"]["value"] == "Cambria"
+    assert run["properties"]["font_name"]["source"] == "based_on_style"
+
+    assert run["properties"]["font_size_pt"]["value"] == pytest.approx(11.0)
+    assert run["properties"]["font_size_pt"]["source"] == "based_on_style"
+
+
+def test_formatting_evidence_does_not_invent_missing_values():
+    document = Document()
+    paragraph = document.add_paragraph("Unknown formatting.")
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Unknown formatting." in p["text"]
+    )
+
+    run = item["runs"][0]
+
+    font_name = run["properties"]["font_name"]
+
+    assert font_name["value"] is None
+    assert font_name["status"] == "unknown"
+    assert font_name["source"] is None
+
+
+
+def test_formatting_evidence_resolves_character_style():
+    document = Document()
+
+    character_style = document.styles.add_style(
+        "ResearchEmphasis",
+        2,  # WD_STYLE_TYPE.CHARACTER
+    )
+    character_style.font.name = "Georgia"
+    character_style.font.size = Pt(12)
+
+    paragraph = document.add_paragraph()
+    run = paragraph.add_run("Styled text.")
+    run.style = character_style
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Styled text." in p["text"]
+    )
+    result = item["runs"][0]["properties"]
+
+    assert result["font_name"]["value"] == "Georgia"
+    assert result["font_name"]["source"] == "character_style"
+
+
+def test_direct_false_overrides_inherited_bold():
+    document = Document()
+
+    style = document.styles.add_style("BoldBase", 1)
+    style.font.bold = True
+
+    paragraph = document.add_paragraph()
+    paragraph.style = style
+
+    run = paragraph.add_run("Not bold.")
+    run.bold = False
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Not bold." in p["text"]
+    )
+    bold = item["runs"][0]["properties"]["bold"]
+
+    assert bold["value"] is False
+    assert bold["source"] == "direct_formatting"
+
+
+
+def test_formatting_evidence_resolves_document_defaults():
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    document = Document()
+    styles_root = document.styles.element
+
+    doc_defaults = styles_root.find(qn("w:docDefaults"))
+
+    if doc_defaults is None:
+        doc_defaults = OxmlElement("w:docDefaults")
+        styles_root.insert(0, doc_defaults)
+
+    rpr_default = doc_defaults.find(qn("w:rPrDefault"))
+
+    if rpr_default is None:
+        rpr_default = OxmlElement("w:rPrDefault")
+        doc_defaults.append(rpr_default)
+
+    rpr = rpr_default.find(qn("w:rPr"))
+
+    if rpr is None:
+        rpr = OxmlElement("w:rPr")
+        rpr_default.append(rpr)
+
+    # Replace existing font and size declarations.
+    for tag in ("w:rFonts", "w:sz"):
+        existing = rpr.find(qn(tag))
+        if existing is not None:
+            rpr.remove(existing)
+
+    fonts = OxmlElement("w:rFonts")
+    fonts.set(qn("w:ascii"), "Garamond")
+    fonts.set(qn("w:hAnsi"), "Garamond")
+
+    size = OxmlElement("w:sz")
+    size.set(qn("w:val"), "22")
+
+    rpr.append(fonts)
+    rpr.append(size)
+
+    document.add_paragraph("Default formatted text.")
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Default formatted text." in p["text"]
+    )
+
+    result = item["runs"][0]["properties"]
+
+    assert result["font_name"]["value"] == "Garamond"
+    assert result["font_name"]["source"] == "document_default"
+
+    assert result["font_size_pt"]["value"] == pytest.approx(11.0)
+    assert result["font_size_pt"]["source"] == "document_default"
+
+
+def test_formatting_evidence_reports_direct_paragraph_properties():
+    document = Document()
+
+    paragraph = document.add_paragraph("Direct paragraph formatting.")
+    paragraph.alignment = 1  # CENTER
+    paragraph.paragraph_format.space_before = Pt(6)
+    paragraph.paragraph_format.space_after = Pt(12)
+    paragraph.paragraph_format.left_indent = Inches(0.5)
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Direct paragraph formatting." in p["text"]
+    )
+
+    properties = item["properties"]
+
+    assert properties["alignment"]["value"] == "center"
+    assert properties["alignment"]["source"] == "direct_formatting"
+
+    assert properties["space_before_pt"]["value"] == pytest.approx(6.0)
+    assert properties["space_before_pt"]["source"] == "direct_formatting"
+
+    assert properties["space_after_pt"]["value"] == pytest.approx(12.0)
+    assert properties["space_after_pt"]["source"] == "direct_formatting"
+
+    assert properties["left_indent_pt"]["value"] == pytest.approx(36.0)
+    assert properties["left_indent_pt"]["source"] == "direct_formatting"
+
+
+def test_formatting_evidence_does_not_invent_paragraph_properties():
+    document = Document()
+    document.add_paragraph("Unknown paragraph properties.")
+
+    stream = BytesIO()
+    document.save(stream)
+
+    profile = analyse_template_intelligence(stream.getvalue())
+
+    evidence = profile["formatting_evidence"]
+    item = next(
+        p for p in evidence["paragraphs"]
+        if "Unknown paragraph properties." in p["text"]
+    )
+
+    alignment = item["properties"]["alignment"]
+
+    assert alignment["value"] is None
+    assert alignment["status"] == "unknown"
+    assert alignment["source"] is None
