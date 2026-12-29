@@ -2,10 +2,6 @@ import subprocess
 import tempfile
 import shutil
 from fastapi.responses import FileResponse
-import subprocess
-import tempfile
-import shutil
-from fastapi.responses import FileResponse
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -13,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 
 from app.services.job_service import get_job, update_job
-
+from app.services.office_converter import get_libreoffice_executable
 from app.services.template_analyser_v2 import (
     analyse_journal_template_v2
 )
@@ -467,7 +463,7 @@ def get_pdf_preview(job_id: str):
             temporary_profile.mkdir()
 
             command = [
-                "libreoffice",
+                get_libreoffice_executable(),
                 "--headless",
                 f"-env:UserInstallation={temporary_profile.as_uri()}",
                 "--convert-to",

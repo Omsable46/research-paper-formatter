@@ -1,4 +1,6 @@
-
+from pathlib import Path
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,6 +9,8 @@ from app.api.template import router as template_router
 from app.api.manuscript import router as manuscript_router
 from app.api.format import router as format_router
 from app.api.jobs import router as jobs_router
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 app = FastAPI(
     title="Research Paper Formatter",
     description="Automated journal-style research paper formatting system",
@@ -25,6 +29,11 @@ app.add_middleware(
 
 @app.get("/")
 def home():
+    frontend_index = FRONTEND_DIST / "index.html"
+
+    if frontend_index.is_file():
+        return FileResponse(frontend_index)
+
     return {
         "message": "Research Paper Formatter API is running!",
         "status": "success"
@@ -63,3 +72,10 @@ app.include_router(
     prefix="/api",
     tags=["Job Processing"]
 )
+
+if FRONTEND_DIST.is_dir():
+    app.mount(
+        "/",
+        StaticFiles(directory=FRONTEND_DIST, html=True),
+        name="frontend"
+    )

@@ -4,7 +4,7 @@ import tempfile
 
 import pymupdf
 
-
+from app.services.office_converter import get_libreoffice_executable
 def _get_content_blocks(page):
     """Collect visible text and image blocks from a rendered PDF page."""
     blocks = []
@@ -172,7 +172,7 @@ def analyze_page_balance(
         profile_directory.mkdir()
 
         command = [
-            "libreoffice",
+            get_libreoffice_executable(),
             "--headless",
             f"-env:UserInstallation={profile_directory.as_uri()}",
             "--convert-to",

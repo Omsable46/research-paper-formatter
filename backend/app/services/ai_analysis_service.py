@@ -5,8 +5,19 @@ import urllib.request
 import urllib.error
 
 
-OLLAMA_URL = "http://127.0.0.1:11435/api/generate"
-OLLAMA_MODEL = "qwen2.5:3b"
+import os
+
+OLLAMA_BASE_URL = os.getenv(
+    "OLLAMA_BASE_URL",
+    "http://127.0.0.1:11434"
+).rstrip("/")
+
+OLLAMA_URL = f"{OLLAMA_BASE_URL}/api/generate"
+
+OLLAMA_MODEL = os.getenv(
+    "OLLAMA_MODEL",
+    "qwen2.5:3b"
+)
 TIMEOUT_SECONDS = 180
 
 
