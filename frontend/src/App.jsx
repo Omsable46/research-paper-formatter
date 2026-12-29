@@ -321,7 +321,62 @@ function App() {
                 {report?.document_preservation?.status || "Not available"}
               </p>
             </div>
+            {/* Page Balance Analysis */}
+            <div className="validation-result">
+              <h3>Page Balance Analysis</h3>
 
+              {report?.formatting?.page_balance?.status === "success" ? (
+                <>
+                  <p>
+                    Total pages:{" "}
+                    {report.formatting.page_balance.summary.total_pages}
+                  </p>
+
+                  <p>
+                    Balanced pages:{" "}
+                    {report.formatting.page_balance.summary.balanced_pages}
+                  </p>
+
+                  <p>
+                    Underfilled pages:{" "}
+                    {report.formatting.page_balance.summary.underfilled_pages}
+                  </p>
+
+                  <p>
+                    Pages with large gaps:{" "}
+                    {report.formatting.page_balance.summary.pages_with_large_gaps}
+                  </p>
+
+                  <p>
+                    Empty pages:{" "}
+                    {report.formatting.page_balance.summary.empty_pages}
+                  </p>
+
+                  <h4>Pages needing review</h4>
+
+                  {report.formatting.page_balance.pages
+                    .filter((page) => page.status !== "BALANCED")
+                    .map((page) => (
+                      <p key={page.page}>
+                        Page {page.page}: {page.status} (
+                        {Math.round(page.occupancy_ratio * 100)}% occupied)
+                        {" - "}
+                        {page.recommendation}
+                      </p>
+                    ))}
+
+                  {report.formatting.page_balance.summary.underfilled_pages === 0 &&
+                    report.formatting.page_balance.summary.pages_with_large_gaps === 0 &&
+                    report.formatting.page_balance.summary.empty_pages === 0 && (
+                      <p>All pages passed the balance analysis.</p>
+                    )}
+                </>
+              ) : (
+                <p>
+                  Page balance analysis unavailable.
+                </p>
+              )}
+            </div>
             <div className="download-actions">
               <a
                 className="download-button"

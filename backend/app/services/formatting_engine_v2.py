@@ -6,7 +6,7 @@ from docx import Document
 from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-
+from app.services.page_balancing_manager import analyze_page_balance
 from app.services.adaptive_table_layout_manager import (
     apply_adaptive_layout_to_wide_tables,
     adjust_table_column_widths,
@@ -278,6 +278,15 @@ def format_manuscript_v2(
 
     document.save(str(output))
 
+    # 12. Analyse rendered page balance (diagnostic only).
+    try:
+        page_balance_report = analyze_page_balance(output)
+    except Exception as exc:
+        page_balance_report = {
+            "status": "error",
+            "message": f"Page balance analysis failed: {type(exc).__name__}",
+        }
+
     return {
         "output_file": str(output),
         "section_management": section_report,
@@ -291,4 +300,5 @@ def format_manuscript_v2(
         "figure_layout": figure_layout_report,
         "reference_formatting": reference_report,
         "table_width_adjustment": table_width_report,
+        "page_balance": page_balance_report,
     }
