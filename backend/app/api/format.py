@@ -5,8 +5,8 @@ from uuid import uuid4
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import FileResponse
 
-from app.services.template_analyser_v2 import (
-    analyse_journal_template_v2
+from app.services.template_intelligence import (
+    analyse_journal_template_complete
 )
 
 from app.services.reference_template_analyser import (
@@ -52,7 +52,7 @@ async def format_document(
             )
 
         # 1. Analyse general journal formatting.
-        formatting_profile = analyse_journal_template_v2(
+        formatting_profile = analyse_journal_template_complete(
             journal_bytes
         )
 

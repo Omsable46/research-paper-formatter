@@ -1,6 +1,6 @@
 
 from fastapi import APIRouter, UploadFile, File, HTTPException
-from app.services.template_analyser import analyse_journal_template
+from app.services.template_intelligence import analyse_journal_template_complete
 
 router = APIRouter()
 
@@ -25,7 +25,7 @@ async def analyse_template(
                 detail="Uploaded document is empty."
             )
 
-        profile = analyse_journal_template(file_bytes)
+        profile = analyse_journal_template_complete(file_bytes)
 
         return {
             "status": "success",

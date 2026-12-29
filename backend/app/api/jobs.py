@@ -10,8 +10,8 @@ from fastapi import APIRouter, HTTPException
 
 from app.services.job_service import get_job, update_job
 from app.services.office_converter import get_libreoffice_executable
-from app.services.template_analyser_v2 import (
-    analyse_journal_template_v2
+from app.services.template_intelligence import (
+    analyse_journal_template_complete
 )
 
 from app.services.manuscript_analyser import (
@@ -87,14 +87,21 @@ def analyse_job(job_id: str):
         manuscript_bytes = manuscript_path.read_bytes()
 
         # 1. Extract journal formatting evidence
-        template_profile = analyse_journal_template_v2(sample_bytes)
+        template_profile = analyse_journal_template_complete(sample_bytes)
 
         # 2. Analyse manuscript structure and content
         manuscript_analysis = analyse_manuscript(manuscript_bytes)
 
         # 3. Compare both documents using local Qwen AI
+        ai_template_context = {
+            key: value for key, value in template_profile.items()
+            if key != "deep_inspection"
+        }
+        ai_template_context["deep_inspection_summary"] = (
+            template_profile.get("deep_inspection", {}).get("summary", {})
+        )
         ai_formatting_plan = analyse_with_ai(
-            template_profile=template_profile,
+            template_profile=ai_template_context,
             manuscript_analysis=manuscript_analysis,
         )
 
