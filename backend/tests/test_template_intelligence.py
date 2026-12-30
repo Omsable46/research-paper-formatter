@@ -686,3 +686,93 @@ def test_formatting_evidence_does_not_duplicate_merged_cells():
 
     assert len(merged_entries) == 1
     assert merged_entries[0]["location"]["container"] == "table"
+
+def test_single_column_geometry():
+    from app.services.template_analyser_v2 import get_column_geometry
+
+    document = Document()
+    result = get_column_geometry(document.sections[0])
+
+    assert result["columns"] == 1
+    assert result["column_spacing_inches"] is None
+    assert result["column_widths_inches"] is None
+    assert result["column_geometry_source"] == "default_single_column"
+
+
+def test_two_column_geometry_with_explicit_spacing():
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from app.services.template_analyser_v2 import get_column_geometry
+
+    document = Document()
+    section = document.sections[0]
+
+    cols = section._sectPr.xpath("./w:cols")[0]
+    cols.set(qn("w:num"), "2")
+    cols.set(qn("w:space"), "720")
+
+    result = get_column_geometry(section)
+
+    assert result["columns"] == 2
+    assert result["column_spacing_inches"] == pytest.approx(0.5)
+    assert result["column_widths_inches"] is None
+    assert result["column_geometry_source"] == "explicit_ooxml"
+
+
+def test_two_column_geometry_with_unequal_widths():
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from app.services.template_analyser_v2 import get_column_geometry
+
+    document = Document()
+    section = document.sections[0]
+
+    cols = section._sectPr.xpath("./w:cols")[0]
+    cols.set(qn("w:num"), "2")
+    cols.set(qn("w:space"), "360")
+
+    first_column = OxmlElement("w:col")
+    first_column.set(qn("w:w"), "3600")
+    first_column.set(qn("w:space"), "360")
+
+    second_column = OxmlElement("w:col")
+    second_column.set(qn("w:w"), "7200")
+
+    cols.append(first_column)
+    cols.append(second_column)
+    section._sectPr.append(cols)
+
+    result = get_column_geometry(section)
+
+    assert result["columns"] == 2
+    assert result["column_spacing_inches"] == pytest.approx(0.25)
+    assert result["column_widths_inches"] == [
+        pytest.approx(2.5),
+        pytest.approx(5.0),
+    ]
+    assert result["column_geometry_source"] == "explicit_ooxml"
+
+
+def test_unequal_column_geometry_uses_narrowest_column():
+    from app.services.layout_geometry import resolve_layout_geometry
+
+    geometry = resolve_layout_geometry(
+        section=None,
+        target_geometry={
+            "width_inches": 8.5,
+            "height_inches": 11.0,
+            "margins_inches": {
+                "left": 0.5,
+                "right": 0.5,
+                "top": 0.5,
+                "bottom": 0.5,
+            },
+            "columns": 2,
+            "column_spacing_inches": 0.2,
+            "column_widths_inches": [2.5, 4.8],
+        },
+    )
+
+    assert geometry["column_widths"] == [2.5, 4.8]
+    assert geometry["single_column_width"] == 2.5
+    assert geometry["columns"] == 2

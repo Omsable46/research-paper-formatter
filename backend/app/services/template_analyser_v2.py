@@ -16,6 +16,74 @@ def get_column_count(section):
     count = cols[0].get(qn("w:num"))
     return int(count) if count else 1
 
+def get_column_geometry(section):
+    """
+    Extract column count, spacing and explicit column widths.
+
+    Word stores column spacing and widths in twips.
+    1440 twips = 1 inch.
+    """
+
+    cols_elements = section._sectPr.xpath("./w:cols")
+
+    if not cols_elements:
+        return {
+            "columns": 1,
+            "column_spacing_inches": None,
+            "column_widths_inches": None,
+            "column_geometry_source": "default_single_column",
+        }
+
+    cols = cols_elements[0]
+
+    count_value = cols.get(qn("w:num"))
+    columns = int(count_value) if count_value else 1
+
+    # A single-column layout has no inter-column spacing.
+    spacing_value = (
+        cols.get(qn("w:space"))
+        if columns > 1
+        else None
+    )
+
+    column_spacing = (
+        round(int(spacing_value) / 1440, 3)
+        if spacing_value is not None
+        else None
+    )
+
+    explicit_widths = []
+
+    for column in cols.findall(qn("w:col")):
+        width_value = column.get(qn("w:w"))
+
+        if width_value is None:
+            explicit_widths = []
+            break
+
+        explicit_widths.append(
+            round(int(width_value) / 1440, 3)
+        )
+
+    column_widths = (
+        explicit_widths
+        if len(explicit_widths) == columns
+        else None
+    )
+
+    if columns == 1:
+        source = "default_single_column"
+    elif column_spacing is not None or column_widths is not None:
+        source = "explicit_ooxml"
+    else:
+        source = "partially_or_fully_implicit"
+
+    return {
+        "columns": columns,
+        "column_spacing_inches": column_spacing,
+        "column_widths_inches": column_widths,
+        "column_geometry_source": source,
+    }
 
 def get_alignment(paragraph):
     mapping = {
@@ -45,40 +113,197 @@ def extract_run_formatting(paragraph):
     return runs
 
 
-def classify_paragraph(text, alignment, runs):
+
+def classify_paragraph(text, alignment, runs, style_name=None):
+    """Classify paragraphs using semantic text, Word styles and formatting."""
+
     clean = " ".join(text.split())
     lower = clean.lower()
+    style = (style_name or "").strip().lower()
 
     if not clean:
         return "empty"
-    if re.match(r"^abstract\s*[-—:]", lower):
+
+    # ---------------------------------------------------------
+    # 1. Strong semantic patterns take priority
+    # ---------------------------------------------------------
+
+    if re.match(r"^(abstract|summary)\s*[-—:]?\s*$", lower):
         return "abstract"
-    if re.match(r"^(index terms|keywords)\s*[-—:]", lower):
+
+    if re.match(r"^(abstract|summary)\s*[-—:]", lower):
+        return "abstract"
+
+    if re.match(r"^(index terms|keywords|keyword)\s*[-—:]", lower):
         return "keywords"
-    if lower in {"references", "bibliography", "works cited"}:
+
+    if lower.strip(" .:-") in {
+        "references",
+        "bibliography",
+        "works cited",
+        "literature cited",
+    }:
         return "references_heading"
+
+    if re.match(
+        r"^(figure|fig\.?)\s*[IVXLCDM\d]+[\s.:)\-]",
+        clean,
+        re.IGNORECASE
+    ):
+        return "caption"
+
+    if re.match(
+        r"^table\s*[IVXLCDM\d]+[\s.:)\-]",
+        clean,
+        re.IGNORECASE
+    ):
+        return "caption"
+
     if re.match(r"^\[\d+\]", clean):
         return "reference"
-    if re.match(r"^\d+(\.\d+)*\.?\s+[A-Z]", clean):
-        return "numbered_heading"
-    if re.match(r"^[IVX]+\.\s+[A-Z]", clean):
+
+    # ---------------------------------------------------------
+    # 2. Specific style mappings
+    # ---------------------------------------------------------
+
+    style_roles = {
+        "title_text": "title",
+        "title": "title",
+
+        "authors_name": "author_metadata",
+        "author": "author_metadata",
+        "authors_aff": "author_or_affiliation",
+        "member": "author_or_affiliation",
+
+        "abstract": "abstract",
+
+        "figure_no": "caption",
+        "table_no": "caption",
+        "table title": "caption",
+
+        "section_heading": "main_heading",
+        "heading 1": "main_heading",
+        "iro heading": "main_heading",
+
+        "subsection_heading": "subheading",
+        "heading 2": "subheading",
+        "heading 3": "subheading",
+
+        "references": "reference",
+    }
+
+    if style in style_roles:
+        return style_roles[style]
+
+    # Figure Caption is ambiguous in some templates.
+    # Do not classify biography text as a figure caption.
+    if style == "figure caption":
+        if re.match(r"^(figure|fig\.?)\s*\d+", clean, re.IGNORECASE):
+            return "caption"
+        return "subheading" if len(clean) < 100 else "body"
+
+    # Reference Head is used for several end-matter headings.
+    # Only actual references headings receive that role.
+    if style == "reference head":
+        if lower.strip(" .:-") in {
+            "references",
+            "bibliography",
+            "works cited",
+            "literature cited",
+        }:
+            return "references_heading"
         return "main_heading"
+
+
+    # ---------------------------------------------------------
+    # 3. Numbered and lettered heading hierarchy
+    # ---------------------------------------------------------
+
+    # Lettered subsection labels can overlap with Roman numerals.
+    # Use italic formatting to distinguish labels such as C. and D.
+    lettered = re.match(r"^([A-Z])\.\s+\S", clean)
+
+    if lettered:
+        marker = lettered.group(1)
+        is_italic = any(
+            run.get("italic") is True for run in runs
+        )
+
+        roman_markers = {"I", "V", "X", "L", "C", "D", "M"}
+
+        if marker not in roman_markers or is_italic:
+            return "subheading"
+
+    # Numbered subsection headings
+    if re.match(r"^\d+\.\d+(\.\d+)*\.?\s+", clean):
+        return "subheading"
+
+    # Numbered main headings
+    if re.match(r"^\d+\.?\s+[A-Z]", clean):
+        return "main_heading"
+
+    # Roman numeral main headings
+    if re.match(r"^[IVXLCDM]+\.\s+[A-Z]", clean):
+        return "main_heading"
+
+
+    # ---------------------------------------------------------
+    # 4. Author and affiliation clues
+    # ---------------------------------------------------------
+
+    if re.match(r"^(e-?mail|correspondence)\s*:", lower):
+        return "author_or_affiliation"
+
+    if "@" in clean and len(clean) < 180:
+        return "author_or_affiliation"
+
+    if (
+        len(clean) < 220
+        and re.search(
+            r"\b(department|institute|university|college|faculty|school)\b",
+            lower
+        )
+    ):
+        return "author_or_affiliation"
+
+    # ---------------------------------------------------------
+    # 5. Formatting-based classification
+    # ---------------------------------------------------------
 
     sizes = [
         run["font_size_pt"]
         for run in runs
-        if run["font_size_pt"] is not None
+        if run.get("font_size_pt") is not None
     ]
 
+    # Large centered text is a likely title.
     if alignment == "center" and len(clean) < 180:
         if sizes and max(sizes) >= 16:
             return "title"
+
+    # Bold, short author names are common in title metadata.
+    if (
+        len(clean) < 140
+        and runs
+        and all(run.get("bold") is True for run in runs)
+        and sizes
+        and max(sizes) >= 14
+    ):
+        return "author_metadata"
+
+    if alignment == "center" and len(clean) < 180:
         if sizes and max(sizes) <= 12:
             return "centered_metadata"
 
     if len(clean) < 100 and runs:
-        if all(run["bold"] is True for run in runs):
+        if all(run.get("bold") is True for run in runs):
             return "subheading"
+
+    # Italic lettered subsection labels.
+    if re.match(r"^[A-Z]\.\s+", clean) and any(
+        run.get("italic") is True for run in runs
+    ):
+        return "subheading"
 
     return "body"
 
@@ -181,12 +406,67 @@ def extract_end_matter(document):
 
     return found
 
+def _get_paragraph_section_map(document):
+    """
+    Map original top-level paragraph indices to Word sections.
+
+    A paragraph containing w:sectPr ends the current section.
+    The following paragraph belongs to the next section.
+    """
+
+    paragraph_sections = {}
+    section_boundaries = []
+
+    body = document._element.body
+
+    paragraph_index = 0
+    current_section = 1
+    section_start = 0
+
+    for element in body.iterchildren():
+
+        if not element.tag.endswith("}p"):
+            continue
+
+        paragraph_sections[paragraph_index] = current_section
+
+        ppr = element.find(qn("w:pPr"))
+
+        section_break = (
+            ppr.find(qn("w:sectPr"))
+            if ppr is not None
+            else None
+        )
+
+        if section_break is not None:
+            section_boundaries.append({
+                "section": current_section,
+                "start_paragraph": section_start,
+                "end_paragraph": paragraph_index,
+            })
+
+            current_section += 1
+            section_start = paragraph_index + 1
+
+        paragraph_index += 1
+
+    if paragraph_index > section_start:
+        section_boundaries.append({
+            "section": current_section,
+            "start_paragraph": section_start,
+            "end_paragraph": paragraph_index - 1,
+        })
+
+    return paragraph_sections, section_boundaries
 
 def analyse_journal_template_v2(file_bytes: bytes):
     document = Document(BytesIO(file_bytes))
 
     sections = []
+
     for index, section in enumerate(document.sections):
+        column_geometry = get_column_geometry(section)
+
         sections.append({
             "section": index + 1,
             "width_inches": round(section.page_width.inches, 3),
@@ -202,12 +482,23 @@ def analyse_journal_template_v2(file_bytes: bytes):
                 "left": round(section.left_margin.inches, 3),
                 "right": round(section.right_margin.inches, 3),
             },
-            "columns": get_column_count(section),
+            "columns": column_geometry["columns"],
+            "column_spacing_inches": (
+                column_geometry["column_spacing_inches"]
+            ),
+            "column_widths_inches": (
+                column_geometry["column_widths_inches"]
+            ),
+            "column_geometry_source": (
+                column_geometry["column_geometry_source"]
+            ),
             "header_footer": extract_header_footer(section),
         })
 
     paragraph_profiles = []
-
+    paragraph_section_map, section_ranges = (
+        _get_paragraph_section_map(document)
+    )
     for index, paragraph in enumerate(document.paragraphs):
         text = paragraph.text.strip()
         if not text:
@@ -227,12 +518,14 @@ def analyse_journal_template_v2(file_bytes: bytes):
 
         paragraph_profiles.append({
             "index": index,
+            "section": paragraph_section_map.get(index),
             "text_sample": text[:200],
             "word_style": paragraph.style.name,
             "role": classify_paragraph(
                 text,
                 get_alignment(paragraph),
                 runs,
+                paragraph.style.name,
             ),
             "alignment": get_alignment(paragraph),
             "font": Counter(fonts).most_common(1)[0][0] if fonts else None,
@@ -241,6 +534,75 @@ def analyse_journal_template_v2(file_bytes: bytes):
             "italic": any(run["italic"] is True for run in runs) if runs else None,
             "runs": runs,
         })
+
+    # ---------------------------------------------------------
+    # Refine author metadata using front-matter context
+    # ---------------------------------------------------------
+
+    front_matter_started = False
+
+    front_matter_stop_roles = {
+        "abstract",
+        "keywords",
+        "main_heading",
+        "references_heading",
+    }
+
+    affiliation_terms = (
+        "department",
+        "institute",
+        "university",
+        "college",
+        "faculty",
+        "school",
+        "organization",
+        "institution",
+    )
+
+    for profile in paragraph_profiles:
+
+        role = profile["role"]
+        text = profile["text_sample"].strip()
+        lower_text = text.lower()
+
+        if role == "title":
+            front_matter_started = True
+            continue
+
+        if not front_matter_started:
+            continue
+
+        if role in front_matter_stop_roles:
+            break
+
+        if (
+            role == "centered_metadata"
+            and any(term in lower_text for term in affiliation_terms)
+        ):
+            profile["role"] = "author_or_affiliation"
+            continue
+
+        if (
+            not text
+            or "@" in text
+            or any(term in lower_text for term in affiliation_terms)
+        ):
+            continue
+
+        runs = profile["runs"]
+
+        has_superscript = any(
+            run.get("superscript") is True for run in runs
+        )
+
+        is_bold_author_line = (
+            profile["bold"] is True
+            and profile["font_size_pt"] is not None
+            and 10 <= profile["font_size_pt"] <= 14
+        )
+
+        if has_superscript or is_bold_author_line:
+            profile["role"] = "author_metadata"
 
     role_data = {}
 
@@ -281,6 +643,7 @@ def analyse_journal_template_v2(file_bytes: bytes):
     return {
         "page": {
             "sections": sections,
+            "section_ranges": section_ranges,
         },
         "paragraph_profiles": paragraph_profiles,
         "role_rules": role_rules,

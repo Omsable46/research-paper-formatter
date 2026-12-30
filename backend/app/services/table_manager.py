@@ -1,4 +1,4 @@
-
+from app.services.layout_geometry import resolve_layout_geometry
 from docx import Document
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
@@ -134,22 +134,27 @@ def get_table_total_width(table):
     return round(total_width / EMU_PER_INCH, 3)
 
 
-def get_section_widths(section, columns=2, spacing_inches=0.2):
+def get_section_widths(
+    section,
+    columns=2,
+    spacing_inches=0.2,
+    target_geometry=None
+):
     """Calculate available column and page widths."""
 
-    usable_width = (
-        section.page_width.inches
-        - section.left_margin.inches
-        - section.right_margin.inches
+    geometry = resolve_layout_geometry(
+        section,
+        target_geometry=target_geometry,
+        default_columns=columns,
+        default_spacing=spacing_inches,
     )
 
-    column_width = (
-        usable_width - spacing_inches * (columns - 1)
-    ) / columns
-
     return {
-        "single_column_width": round(column_width, 3),
-        "full_page_width": round(usable_width, 3)
+        "single_column_width": geometry["single_column_width"],
+        "full_page_width": geometry["full_width"],
+        "columns": geometry["columns"],
+        "column_widths": geometry["column_widths"],
+        "geometry_source": geometry["geometry_source"],
     }
 
 
@@ -157,14 +162,16 @@ def classify_table_width(
     table,
     section,
     columns=2,
-    spacing_inches=0.2
+    spacing_inches=0.2,
+    target_geometry=None
 ):
     """Recommend table placement using actual section dimensions."""
 
     widths = get_section_widths(
         section,
         columns=columns,
-        spacing_inches=spacing_inches
+        spacing_inches=spacing_inches,
+        target_geometry=target_geometry
     )
 
     table_width = get_table_total_width(table)
@@ -190,7 +197,9 @@ def classify_table_width(
         "full_page_limit": full_limit,
         "classification": classification,
         "needs_resize": needs_resize,
-        "requires_section_change": classification != "SINGLE_COLUMN"
+        "requires_section_change": classification != "SINGLE_COLUMN",
+        "geometry_source": widths["geometry_source"],
+        "target_columns": widths["columns"],
     }
 
 
@@ -198,7 +207,8 @@ def inspect_single_table(
     table,
     table_number,
     section,
-    columns=2
+    columns=2,
+    target_geometry=None
 ):
     rows = len(table.rows)
     column_count = len(table.columns)
@@ -243,27 +253,83 @@ def inspect_single_table(
         "width_analysis": classify_table_width(
             table,
             section,
-            columns=columns
+            columns=columns,
+            target_geometry=target_geometry
         )
     }
 
 
-def analyse_tables(document, columns=2):
-    """Analyse all document tables."""
+
+def analyse_tables(
+    document,
+    columns=2,
+    target_geometry=None,
+    geometry_resolver=None,
+):
+    """
+    Analyse all top-level document tables.
+
+    geometry_resolver optionally receives each table's location
+    and returns its publisher target geometry.
+
+    Existing callers remain compatible.
+    """
 
     results = []
 
-    for index, table in enumerate(document.tables, start=1):
-        results.append(
-            inspect_single_table(
-                table,
-                index,
-                document.sections[0],
-                columns=columns
-            )
+    if not document.sections:
+        return results
+
+    # Match python-docx top-level table order to body positions.
+    table_locations = []
+    table_index = 0
+
+    for body_position, child in enumerate(
+        document._element.body.iterchildren()
+    ):
+        if child.tag.endswith("}tbl"):
+            table_locations.append({
+                "table_index": table_index,
+                "body_position": body_position,
+                "container": "body",
+            })
+            table_index += 1
+
+    for index, table in enumerate(document.tables):
+        location = (
+            table_locations[index]
+            if index < len(table_locations)
+            else {
+                "table_index": index,
+                "body_position": None,
+                "container": "unknown",
+            }
         )
 
+        table_geometry = target_geometry
+
+        if geometry_resolver is not None:
+            resolved_geometry = geometry_resolver(location)
+
+            if resolved_geometry is not None:
+                table_geometry = resolved_geometry
+
+        result = inspect_single_table(
+            table,
+            index + 1,
+            document.sections[0],
+            columns=columns,
+            target_geometry=table_geometry,
+        )
+
+        result["body_position"] = location["body_position"]
+        result["container"] = location["container"]
+        result["table_index"] = index
+
+        results.append(result)
+
     return results
+
 
 
 def analyse_tables_from_file(file_path):
