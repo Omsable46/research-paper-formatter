@@ -8,11 +8,16 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from app.services.page_balancing_manager import analyze_page_balance
 from app.services.adaptive_table_layout_manager import (
-    apply_adaptive_layout_to_wide_tables,
+    analyse_table_layout,
     adjust_table_column_widths,
 )
+
 from app.services.adaptive_figure_layout_manager import (
-    apply_adaptive_layout_to_figures,
+    resize_adaptive_figures,
+)
+
+from app.services.document_layout_coordinator import (
+    coordinate_document_layout,
 )
 from app.services.figure_caption_mapper import (
     map_figures_to_captions,
@@ -305,22 +310,57 @@ def format_manuscript_v2(
         template_sections,
     )
 
-    # 5. Process wide tables using the target column count.
+    # 5. Analyse table layout without modifying document sections.
     table_geometry_resolver = get_object_geometry_resolver(
         mapping_result,
         "TABLE",
     )
 
-    table_layout_report = apply_adaptive_layout_to_wide_tables(
+    table_plans = analyse_table_layout(
         document,
         columns=main_columns,
         spacing_inches=0.2,
         geometry_resolver=table_geometry_resolver,
     )
 
-    print("Adaptive table layout:", table_layout_report)
+    table_layout_report = {
+        "total_tables": len(table_plans),
+        "column_width_inches": (
+            table_plans[0]["available_column_width_inches"]
+            if table_plans
+            else None
+        ),
+        "single_column_kept": sum(
+            plan["action"] == "single_column"
+            for plan in table_plans
+        ),
+        "full_width_applied": sum(
+            plan["action"] == "full_width"
+            for plan in table_plans
+        ),
+        "review_required": sum(
+            plan["action"] == "review_unknown_width"
+            for plan in table_plans
+        ),
+        "reports": [
+            {
+                "caption": plan["caption"],
+                "width_inches": plan["width_inches"],
+                "action": (
+                    "full_width_pending"
+                    if plan["action"] == "full_width"
+                    else "single_column_kept"
+                    if plan["action"] == "single_column"
+                    else "review_unknown_width"
+                ),
+            }
+            for plan in table_plans
+        ],
+    }
 
-    # 6. Recalculate figure positions after table section changes.
+    print("Table layout analysis:", table_layout_report)
+
+    # 6. Analyse figures before changing document structure.
     figure_mapping_report = map_figures_to_captions(document)
 
     figure_mappings = figure_mapping_report.get(
@@ -340,20 +380,37 @@ def format_manuscript_v2(
         geometry_resolver=figure_geometry_resolver,
     )
 
-    # 7. Apply figure resizing and full-width sections.
-    figure_layout_report = apply_adaptive_layout_to_figures(
+    # 7. Resize figures without creating section boundaries.
+    figure_layout_report = resize_adaptive_figures(
         document=document,
         figure_mappings=figure_mappings,
         image_reports=image_reports,
-        columns=main_columns,
     )
 
-    print("Adaptive figure layout:", figure_layout_report)
+    print("Figure resizing:", figure_layout_report)
 
-    # 8. Adjust table column widths after final page dimensions.
+    # 8. Coordinate all full-width table and figure regions together.
+    coordinated_layout_report = coordinate_document_layout(
+        document=document,
+        table_reports=table_plans,
+        figure_mappings=figure_mappings,
+        image_reports=image_reports,
+        normal_columns=main_columns,
+    )
+
+    print(
+        "Coordinated document layout:",
+        coordinated_layout_report,
+    )
+
+    # 9. Adjust table widths after section transitions.
     table_width_report = adjust_table_column_widths(document)
 
     print("Table width adjustment:", table_width_report)
+
+
+
+ 
 
     # 9. Apply paragraph formatting.
     # M4 uses the M3 mapping when supplied. The legacy classifier
@@ -490,6 +547,7 @@ def format_manuscript_v2(
         "adaptive_table_layout": table_layout_report,
         "figure_mapping": figure_mapping_report,
         "figure_layout": figure_layout_report,
+        "coordinated_document_layout": coordinated_layout_report,
         "reference_formatting": reference_report,
         "paragraph_formatting": paragraph_formatting_report,
         "aggregated_formatting_evidence": (

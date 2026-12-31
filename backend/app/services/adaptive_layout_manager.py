@@ -49,8 +49,9 @@ def add_section_boundary_after(document, paragraph, columns):
     existing = paragraph_properties.find(qn("w:sectPr"))
 
     if existing is not None:
+        # Preserve the publisher's original section-break type.
+        # Only update the column count.
         set_section_columns(existing, columns)
-        set_continuous_section(existing)
         return existing
 
     body = document._element.body

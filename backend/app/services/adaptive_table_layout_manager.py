@@ -597,64 +597,42 @@ def adjust_table_column_widths(document):
             minimums = [
                 available_inches / column_count
             ] * column_count
-        # Use fixed proportional targets for the two wide comparison tables.
-        if column_count == 7 and (
-            "configuration" in [
-                cell_text(cell).strip().lower()
-                for cell in rows[0].findall(qn("w:tc"))
-            ]
-        ):
-            new_widths_inches = [
-                1.55,
-                0.847,
-                0.847,
-                0.847,
-                0.847,
-                0.847,
-                0.848
-            ]
-
-        elif column_count == 7 and (
-            "study / evaluated task" in [
-                cell_text(cell).strip().lower()
-                for cell in rows[0].findall(qn("w:tc"))
-            ]
-        ):
-            new_widths_inches = [
-                1.35, 0.65, 0.65, 0.85, 0.80, 0.70, 1.633
-            ]
-        remaining = available_inches - sum(minimums)
-        weight_total = sum(weights)
-
-        new_widths_inches = [
-            minimums[i] + remaining * weights[i] / weight_total
-            for i in range(column_count)
+        
+                # Identify recognised seven-column comparison tables.
+        headers = [
+            cell_text(cell).strip().lower()
+            for cell in rows[0].findall(qn("w:tc"))
         ]
-        # Use fixed proportional targets for the two wide comparison tables.
-        if column_count == 7 and (
-            "configuration" in [
-                cell_text(cell).strip().lower()
-                for cell in rows[0].findall(qn("w:tc"))
-            ]
-        ):
-            new_widths_inches = [
-                1.55,
-                0.847,
-                0.847,
-                0.847,
-                0.847,
-                0.847,
-                0.848
+
+        special_widths = None
+
+        if column_count == 7 and "configuration" in headers:
+            special_widths = [
+                1.55, 0.847, 0.847, 0.847,
+                0.847, 0.847, 0.848,
             ]
 
-        elif column_count == 7 and (
-            "study / evaluated task" in [
-                cell_text(cell).strip().lower()
-                for cell in rows[0].findall(qn("w:tc"))
+        elif column_count == 7 and "study / evaluated task" in headers:
+            special_widths = [
+                1.35, 0.68, 0.68, 0.85,
+                0.80, 0.68, 1.593,
             ]
-        ):
+
+        if special_widths:
+            base_total = sum(special_widths)
+
             new_widths_inches = [
-                1.35, 0.68, 0.68, 0.85, 0.80, 0.68, 1.593
+                available_inches * width / base_total
+                for width in special_widths
+            ]
+
+        else:
+            remaining = available_inches - sum(minimums)
+            weight_total = sum(weights)
+
+            new_widths_inches = [
+                minimums[i] + remaining * weights[i] / weight_total
+                for i in range(column_count)
             ]
         # Convert to twips and preserve the exact original total.
         new_widths = [

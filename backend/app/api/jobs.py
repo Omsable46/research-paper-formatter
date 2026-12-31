@@ -26,12 +26,22 @@ from app.services.formatting_engine_v2 import (
     format_manuscript_v2
 )
 
+from app.services.template_manuscript_mapper import (
+    build_template_manuscript_mapping
+)
+
 from app.services.content_integrity_validator import (
     validate_content_integrity
 )
 
 from app.services.document_preservation_validator import (
     compare_document_objects
+)
+from app.services.formatting_compliance_validator import (
+    validate_formatting_compliance
+)
+from app.services.validation_report_builder import (
+    build_validation_report,
 )
 
 from app.services.ai_analysis_service import analyse_with_ai
@@ -221,12 +231,20 @@ def format_job(job_id: str):
 
         reference_result["applied"] = bool(reference_rules)
         reference_result["warning"] = reference_warning
-        # 5. Format manuscript
+        # 5. Build the M3 template-to-manuscript mapping.
+        mapping_result = build_template_manuscript_mapping(
+            template_bytes=sample_bytes,
+            manuscript_bytes=manuscript_bytes,
+            include_layout=True
+        )
+
+        # 6. Apply formatting using the M3 mapping.
         format_result = format_manuscript_v2(
             manuscript_bytes=manuscript_bytes,
             formatting_profile=formatting_profile,
             output_path=str(output_path),
-            reference_rules=reference_rules
+            reference_rules=reference_rules,
+            mapping_result=mapping_result
         )
 
         generated_path = Path(format_result["output_file"])
@@ -246,7 +264,27 @@ def format_job(job_id: str):
             str(generated_path)
         )
 
-        # 8. Build formatting report
+        # 8. Independently validate generated DOCX formatting.
+        formatting_compliance_report = validate_formatting_compliance(
+            formatted_path=str(generated_path),
+            template_profile=formatting_profile,
+            mapping_result=mapping_result,
+            aggregated_formatting_evidence=format_result.get(
+                "aggregated_formatting_evidence"
+            ),
+        )
+
+        # 9. Build unified validation report.
+        validation_report = build_validation_report(
+            integrity_report=integrity_report,
+            preservation_report=preservation_report,
+            format_result=format_result,
+            template_profile=formatting_profile,
+            reference_result=reference_result,
+            compliance_report=formatting_compliance_report,
+        )
+
+        # Retain the legacy preservation-only validation field.
         validation_passed = (
             integrity_report["all_content_preserved"]
             and preservation_report["all_content_objects_preserved"]
@@ -254,16 +292,16 @@ def format_job(job_id: str):
 
         formatting_report = {
             "formatting": format_result,
+            "template_manuscript_mapping": mapping_result,
             "ai_analysis": formatting_profile.get("ai_formatting_plan"),
-                        "reference_analysis": reference_result,
-            "warnings": (
-                [reference_warning] if reference_warning else []
-            ),
+            "reference_analysis": reference_result,
+            "warnings": validation_report["warnings"],
             "content_integrity": integrity_report,
             "document_preservation": preservation_report,
             "overall_validation": (
                 "PASSED" if validation_passed else "WARNING"
-            )
+            ),
+            "validation_report": validation_report,
         }
 
         # 9. Save job result
@@ -287,8 +325,10 @@ def format_job(job_id: str):
             "output_filename": generated_path.name,
             "output_path": str(generated_path.resolve()),
             "validation_status": formatting_report["overall_validation"],
+            "overall_validation_status": validation_report["overall_status"],
             "content_integrity": integrity_report,
             "document_preservation": preservation_report,
+            "validation_report": validation_report,
             "formatting_report": formatting_report
         }
 
