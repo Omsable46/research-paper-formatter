@@ -24,6 +24,9 @@ from app.services.template_analyser_v2 import (
     get_alignment,
     extract_run_formatting,
 )
+from app.services.formatting_evidence_aggregator import (
+    aggregate_formatting_evidence,
+)
 from app.services.reference_manager import format_reference_paragraphs
 from app.services.section_manager import (
     manage_sections,
@@ -86,6 +89,70 @@ def apply_role_format(paragraph, rule):
 
         if font_size:
             run.font.size = Pt(font_size)
+
+
+def apply_aggregated_paragraph_format(paragraph, rules):
+    """Apply only paragraph properties supported by strong evidence."""
+
+    applied = []
+    paragraph_format = paragraph.paragraph_format
+
+    alignment_map = {
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+        "both": WD_ALIGN_PARAGRAPH.JUSTIFY,
+    }
+
+    def safe_value(name):
+        rule = rules.get(name, {})
+
+        if (
+            rule.get("status") == "consistent"
+            and rule.get("coverage", 0) >= 0.8
+            and rule.get("sample_count", 0) >= 2
+        ):
+            return rule.get("value")
+
+        return None
+
+    alignment = safe_value("alignment")
+
+    if alignment in alignment_map:
+        paragraph_format.alignment = alignment_map[alignment]
+        applied.append("alignment")
+
+    for name, attribute in (
+        ("space_before_pt", "space_before"),
+        ("space_after_pt", "space_after"),
+        ("left_indent_pt", "left_indent"),
+        ("right_indent_pt", "right_indent"),
+    ):
+        value = safe_value(name)
+
+        if value is not None:
+            setattr(paragraph_format, attribute, Pt(value))
+            applied.append(name)
+
+    first_line = safe_value("first_line_indent_pt")
+    hanging = safe_value("hanging_indent_pt")
+
+    # Do not apply contradictory first-line and hanging indents.
+    if first_line is not None and hanging is not None:
+        if first_line != 0 and hanging != 0:
+            first_line = None
+            hanging = None
+
+    if hanging is not None and hanging > 0:
+        paragraph_format.first_line_indent = Pt(-hanging)
+        applied.append("hanging_indent_pt")
+
+    elif first_line is not None:
+        paragraph_format.first_line_indent = Pt(first_line)
+        applied.append("first_line_indent_pt")
+
+    return applied
 
 
 def apply_page_format(document, page_profile):
@@ -154,12 +221,45 @@ def apply_template_columns(document, template_sections):
 
     return report
 
+def get_object_geometry_resolver(mapping_result, object_type):
+    records = (
+        mapping_result.get("object_geometry_resolutions", [])
+        if mapping_result else []
+    )
+
+    def resolve(record):
+        matches = [
+            item for item in records
+            if str(item.get("object_type", "")).upper()
+                == object_type.upper()
+            and item.get("status") == "RESOLVED"
+            and item.get("body_position") == record.get("body_position")
+            and item.get("container") == record.get("container")
+            and (
+                item.get("table_index") is None
+                or item.get("table_index") == record.get("table_index")
+            )
+            and (
+                item.get("local_paragraph_index") is None
+                or item.get("local_paragraph_index")
+                    == record.get("local_paragraph_index")
+            )
+        ]
+
+        # Ambiguous matches are deliberately not applied.
+        if len(matches) != 1:
+            return None
+
+        return matches[0].get("geometry")
+
+    return resolve
 
 def format_manuscript_v2(
     manuscript_bytes: bytes,
     formatting_profile: dict,
     output_path: str,
-    reference_rules: dict = None
+    reference_rules: dict = None,
+    mapping_result: dict = None
 ):
     if not formatting_profile:
         raise ValueError("Formatting profile is empty.")
@@ -206,10 +306,16 @@ def format_manuscript_v2(
     )
 
     # 5. Process wide tables using the target column count.
+    table_geometry_resolver = get_object_geometry_resolver(
+        mapping_result,
+        "TABLE",
+    )
+
     table_layout_report = apply_adaptive_layout_to_wide_tables(
         document,
         columns=main_columns,
         spacing_inches=0.2,
+        geometry_resolver=table_geometry_resolver,
     )
 
     print("Adaptive table layout:", table_layout_report)
@@ -222,10 +328,16 @@ def format_manuscript_v2(
         [],
     )
 
+    figure_geometry_resolver = get_object_geometry_resolver(
+        mapping_result,
+        "FIGURE",
+    )
+
     image_reports = inspect_images(
         document,
         columns=main_columns,
         spacing_inches=0.2,
+        geometry_resolver=figure_geometry_resolver,
     )
 
     # 7. Apply figure resizing and full-width sections.
@@ -243,25 +355,105 @@ def format_manuscript_v2(
 
     print("Table width adjustment:", table_width_report)
 
-    # 9. Apply paragraph role formatting.
-    role_rules = formatting_profile.get("role_rules", {})
+    # 9. Apply paragraph formatting.
+    # M4 uses the M3 mapping when supplied. The legacy classifier
+    # remains available for callers that do not provide a mapping.
+    paragraph_formatting_report = {
+        "mode": "legacy_classifier",
+        "matched": 0,
+        "unmatched": 0,
+        "skipped": 0,
+    }
 
-    for paragraph in document.paragraphs:
-        if not paragraph.text.strip():
-            continue
+    if mapping_result is not None:
+        if mapping_result.get("status") != "success":
+            raise ValueError("M3 mapping result is not successful.")
 
-        runs = extract_run_formatting(paragraph)
-
-        role = classify_paragraph(
-            paragraph.text,
-            get_alignment(paragraph),
-            runs,
+        paragraph_mappings = mapping_result.get(
+            "paragraph_mappings", []
         )
 
-        rule = role_rules.get(role)
+        aggregated_formatting_evidence = (
+            aggregate_formatting_evidence(
+                paragraph_mappings,
+                minimum_samples=2,
+                minimum_coverage=0.8,
+            )
+)
 
-        if rule:
+        mappings_by_index = {
+            item["manuscript_paragraph_index"]: item
+            for item in paragraph_mappings
+            if isinstance(item, dict)
+            and isinstance(
+                item.get("manuscript_paragraph_index"), int
+            )
+        }
+
+        paragraph_formatting_report["mode"] = "m3_mapping"
+
+        for index, paragraph in enumerate(document.paragraphs):
+            mapping = mappings_by_index.get(index)
+
+            if mapping is None:
+                paragraph_formatting_report["skipped"] += 1
+                continue
+
+            if mapping.get("status") != "matched":
+                paragraph_formatting_report["unmatched"] += 1
+                continue
+
+            rule = mapping.get("formatting_rules")
+
+            if not isinstance(rule, dict) or not rule:
+                paragraph_formatting_report["skipped"] += 1
+                continue
+
             apply_role_format(paragraph, rule)
+            paragraph_formatting_report["matched"] += 1
+
+            template_role = mapping.get("template_role")
+
+            role_evidence = aggregated_formatting_evidence.get(
+                "roles", {}
+            ).get(template_role, {})
+
+            paragraph_rules = role_evidence.get(
+                "paragraph_rules", {}
+            )
+
+            applied_properties = apply_aggregated_paragraph_format(
+                paragraph,
+                paragraph_rules,
+            )
+
+            paragraph_formatting_report.setdefault(
+                "aggregated_properties_applied", 0
+            )
+
+            paragraph_formatting_report[
+                "aggregated_properties_applied"
+            ] += len(applied_properties)
+
+    else:
+        role_rules = formatting_profile.get("role_rules", {})
+
+        for paragraph in document.paragraphs:
+            if not paragraph.text.strip():
+                continue
+
+            runs = extract_run_formatting(paragraph)
+
+            role = classify_paragraph(
+                paragraph.text,
+                get_alignment(paragraph),
+                runs,
+            )
+
+            rule = role_rules.get(role)
+
+            if rule:
+                apply_role_format(paragraph, rule)
 
     # 10. Apply reference formatting.
     reference_report = None
@@ -299,6 +491,12 @@ def format_manuscript_v2(
         "figure_mapping": figure_mapping_report,
         "figure_layout": figure_layout_report,
         "reference_formatting": reference_report,
+        "paragraph_formatting": paragraph_formatting_report,
+        "aggregated_formatting_evidence": (
+            aggregated_formatting_evidence
+            if mapping_result is not None
+            else None
+        ),
         "table_width_adjustment": table_width_report,
         "page_balance": page_balance_report,
     }

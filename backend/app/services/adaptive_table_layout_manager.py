@@ -8,7 +8,7 @@ from app.services.adaptive_layout_manager import (
     set_section_columns,
 )
 
-
+from app.services.layout_geometry import resolve_layout_geometry
 TWIPS_PER_INCH = 1440
 
 
@@ -110,6 +110,7 @@ def analyse_table_layout(
     columns=2,
     spacing_inches=0.2,
     tolerance_inches=0.05,
+    geometry_resolver=None,
 ):
     """
     Analyse every table and decide whether it fits in one column
@@ -121,21 +122,34 @@ def analyse_table_layout(
     body = document._element.body
     elements = list(body.iterchildren())
 
-    widths = get_available_widths(
-        document,
-        columns=columns,
-        spacing_inches=spacing_inches,
-    )
-
-    column_width = widths["column_width"]
-    page_width = widths["usable_width"]
-
     reports = []
+    table_index = 0
 
     for position, element in enumerate(elements):
-
         if not element.tag.endswith("}tbl"):
             continue
+
+        table_record = {
+            "body_position": position,
+            "container": "body",
+            "table_index": table_index,
+        }
+        table_index += 1
+
+        target_geometry = (
+            geometry_resolver(table_record)
+            if geometry_resolver else None
+        )
+
+        geometry = resolve_layout_geometry(
+            document.sections[-1],
+            target_geometry=target_geometry,
+            default_columns=columns,
+            default_spacing=spacing_inches,
+        )
+
+        column_width = geometry["single_column_width"]
+        page_width = geometry["full_width"]
 
         table_width = get_table_width_inches(
             element,
@@ -152,10 +166,8 @@ def analyse_table_layout(
 
         if table_width <= 0:
             action = "review_unknown_width"
-
         elif table_width <= column_width + tolerance_inches:
             action = "single_column"
-
         else:
             action = "full_width"
 
@@ -163,12 +175,11 @@ def analyse_table_layout(
             "position": position,
             "caption": caption,
             "width_inches": round(table_width, 3),
-            "available_column_width_inches": round(
-                column_width, 3
-            ),
+            "available_column_width_inches": round(column_width, 3),
             "action": action,
             "element": element,
             "caption_element": caption_element,
+            "geometry_source": geometry["geometry_source"],
         })
 
     return reports
@@ -260,6 +271,7 @@ def apply_adaptive_layout_to_wide_tables(
     columns=2,
     spacing_inches=0.2,
     tolerance_inches=0.05,
+    geometry_resolver=None,
 ):
     """
     Automatically apply full-width sections only to tables
@@ -275,6 +287,7 @@ def apply_adaptive_layout_to_wide_tables(
         columns=columns,
         spacing_inches=spacing_inches,
         tolerance_inches=tolerance_inches,
+        geometry_resolver=geometry_resolver,
     )
 
     reports = []

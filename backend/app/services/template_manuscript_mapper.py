@@ -619,6 +619,10 @@ def build_template_manuscript_mapping(
                     else None
                 )
 
+                # Preserve the exact publisher geometry selected for
+                # this individual figure or table.
+                layout_object["template_geometry"] = geometry
+
                 if geometry is None:
                     layout_object["geometry_resolution_status"] = (
                         "UNKNOWN"
@@ -633,6 +637,39 @@ def build_template_manuscript_mapping(
                 "Figure/table layout analysis failed: "
                 f"{type(error).__name__}: {error}"
             )
+
+
+
+    # Expose serializable object-level geometry resolutions.
+    # The internal callable resolver remains private to M3.
+    object_geometry_resolutions = []
+
+    if layout_plan is not None:
+        for item in layout_plan.get("objects", []):
+            object_geometry_resolutions.append({
+                "object_type": item.get("object_type"),
+                "object_number": item.get("object_number"),
+
+                # Object identity
+                "object_position": item.get("object_position"),
+                "object_paragraph": item.get("object_paragraph"),
+                "body_position": item.get("body_position"),
+                "paragraph_index": item.get("paragraph_index"),
+                "table_index": item.get("table_index"),
+                "container": item.get("container"),
+                "local_paragraph_index": item.get(
+                    "local_paragraph_index"
+                ),
+
+                # Publisher geometry resolution
+                "status": item.get(
+                    "geometry_resolution_status", "UNKNOWN"
+                ),
+                "template_section": item.get(
+                    "template_geometry_section"
+                ),
+                "geometry": item.get("template_geometry"),
+            })
 
 
     # Identify template roles that have no manuscript counterpart.
@@ -697,6 +734,8 @@ def build_template_manuscript_mapping(
         "unmatched_elements": unmatched,
 
         "layout_plan": layout_plan,
+
+        "object_geometry_resolutions": object_geometry_resolutions,
 
         "warnings": warnings,
 
