@@ -39,7 +39,9 @@ def test_pdf_preview_inspection_is_added_to_saved_report(monkeypatch, tmp_path):
     result = jobs._save_rendered_pdf_validation("job-1", job, preview)
 
     report = saved["formatting_report"]
-    assert result == inspection
-    assert report["rendered_pdf_validation"] == inspection
+    assert result["status"] == inspection["status"]
+    assert result["renderer"] == "LibreOffice"
+    assert "does not validate Microsoft Word" in result["compatibility_scope"]
+    assert report["rendered_pdf_validation"] == result
     assert report["validation_report"]["overall_status"] == "WARNING"
     assert report["validation_report"]["warnings"] == inspection["warnings"]

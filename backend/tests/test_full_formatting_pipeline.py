@@ -64,6 +64,37 @@ def make_paper(title, body, reference_text):
         shading.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fill", "DDEEFF")
         table.cell(0, 0)._tc.get_or_add_tcPr().append(shading)
         table.cell(0, 0).paragraphs[0].runs[0].font.name = "Arial"
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "bottom", "left", "right", "insideH", "insideV"):
+            border = OxmlElement(f"w:{edge}")
+            border.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val", "single")
+            border.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}sz", "8")
+            border.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}color", "112233")
+            borders.append(border)
+        table._tbl.tblPr.append(borders)
+        table_width = table._tbl.tblPr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tblW")
+        table_width.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w", "8640")
+        table_width.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}type", "dxa")
+        table_layout = OxmlElement("w:tblLayout")
+        table_layout.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}type", "fixed")
+        table._tbl.tblPr.append(table_layout)
+        margins = OxmlElement("w:tcMar")
+        for edge in ("top", "start", "bottom", "end"):
+            margin = OxmlElement(f"w:{edge}")
+            margin.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w", "90")
+            margin.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}type", "dxa")
+            margins.append(margin)
+        table.cell(0, 0)._tc.get_or_add_tcPr().append(margins)
+        template_widths = (1800, 6840)
+        for grid_column, cell_width, width in zip(
+            table._tbl.tblGrid.findall("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}gridCol"),
+            table.rows[0].cells,
+            template_widths,
+        ):
+            grid_column.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w", str(width))
+            cell_width._tc.get_or_add_tcPr().find(
+                "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tcW"
+            ).set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w", str(width))
 
     equation_paragraph = document.add_paragraph()
     equation_paragraph.alignment = 1
@@ -73,7 +104,14 @@ def make_paper(title, body, reference_text):
     equation_text.text = "x+y=z"
     equation_run.append(equation_text)
     equation.append(equation_run)
-    equation_paragraph._p.append(equation)
+    math_paragraph = OxmlElement("m:oMathPara")
+    math_paragraph_properties = OxmlElement("m:oMathParaPr")
+    math_alignment = OxmlElement("m:jc")
+    math_alignment.set("{http://schemas.openxmlformats.org/officeDocument/2006/math}val", "left")
+    math_paragraph_properties.append(math_alignment)
+    math_paragraph.append(math_paragraph_properties)
+    math_paragraph.append(equation)
+    equation_paragraph._p.append(math_paragraph)
 
     document.add_paragraph("References")
     reference = document.add_paragraph(reference_text)
@@ -128,8 +166,36 @@ def test_template_to_formatted_docx_validation_pipeline(tmp_path):
     assert formatted_document.tables[0].cell(0, 0)._tc.tcPr.find(
         "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}shd"
     ).get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fill") == "DDEEFF"
+    table_xml = formatted_document.tables[0]._tbl
+    table_borders = table_xml.tblPr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tblBorders")
+    assert table_borders.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}top").get(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}color"
+    ) == "112233"
+    table_children = [child.tag.rsplit("}", 1)[-1] for child in table_xml.tblPr]
+    assert table_children.index("tblBorders") < table_children.index("tblLayout")
+    assert table_xml.tblPr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tblW").get(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w"
+    ) != "8640"
+    template_like_margin = formatted_document.tables[0].cell(0, 0)._tc.tcPr.find(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tcMar"
+    )
+    assert template_like_margin is not None
+    grid_widths = [int(item.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w")) for item in table_xml.tblGrid]
+    cell_widths = [int(cell._tc.tcPr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tcW").get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}w")) for cell in formatted_document.tables[0].rows[0].cells]
+    assert grid_widths == cell_widths
+    assert formatted_document.sections[0].page_width.inches == template_profile["page"]["sections"][0]["width_inches"]
     assert formatted_document.sections[0].header.paragraphs[0].text == "Manuscript Header"
     assert formatted["equation_formatting"]["formatted_paragraphs"] == 1
+    math_para = formatted_document.paragraphs[6]._p.xpath(".//m:oMathPara")[0]
+    math_alignment = math_para.find("{http://schemas.openxmlformats.org/officeDocument/2006/math}oMathParaPr").find(
+        "{http://schemas.openxmlformats.org/officeDocument/2006/math}jc"
+    )
+    assert math_alignment.get("{http://schemas.openxmlformats.org/officeDocument/2006/math}val") == "center"
+    paragraph_alignment = formatted_document.paragraphs[6]._p.pPr.find(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}jc"
+    )
+    assert paragraph_alignment.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val") == "center"
+    assert formatted["equation_formatting"]["equation_content_xml_modified"] is False
     assert formatted["header_footer_formatting"]["page_number_fields_added"] == 1
 
     integrity = validate_content_integrity(str(original_path), str(output_path))

@@ -2,6 +2,7 @@
 from io import BytesIO
 
 from docx import Document
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from app.services.adaptive_table_layout_manager import (
@@ -145,4 +146,25 @@ def test_irregular_table_is_skipped():
     report = adjust_table_column_widths(document)
 
     assert report[0]["status"] == "skipped_irregular_structure"
+
+
+def test_cell_width_is_inserted_in_schema_order_with_existing_shading():
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Descriptor"
+    table.cell(0, 1).text = "Value"
+    table.cell(1, 0).text = "A long descriptive result"
+    table.cell(1, 1).text = "42"
+    tc_pr = table.cell(0, 0)._tc.get_or_add_tcPr()
+    tc_width = tc_pr.find(qn("w:tcW"))
+    if tc_width is not None:
+        tc_pr.remove(tc_width)
+    shading = OxmlElement("w:shd")
+    shading.set(qn("w:fill"), "DDEEFF")
+    tc_pr.append(shading)
+
+    adjust_table_column_widths(document)
+
+    names = [child.tag.rsplit("}", 1)[-1] for child in tc_pr]
+    assert names.index("tcW") < names.index("shd")
 

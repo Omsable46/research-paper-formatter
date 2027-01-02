@@ -54,7 +54,14 @@ OUTPUT_DIR = PROJECT_ROOT / "storage" / "outputs"
 
 def _save_rendered_pdf_validation(job_id, job, preview_path):
     """Attach local PDF inspection results to the saved report when present."""
-    inspection = validate_rendered_pdf(preview_path)
+    inspection = {
+        **validate_rendered_pdf(preview_path),
+        "renderer": "LibreOffice",
+        "compatibility_scope": (
+            "PDF structural/content inspection only; this does not validate "
+            "Microsoft Word DOCX rendering or publisher visual fidelity."
+        ),
+    }
     report_value = job.get("formatting_report")
     if not report_value:
         update_job(job_id, preview_path=str(Path(preview_path).resolve()))

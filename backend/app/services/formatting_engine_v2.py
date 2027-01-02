@@ -7,7 +7,7 @@ from copy import deepcopy
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.shared import RGBColor
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml.ns import qn
 from app.services.page_balancing_manager import analyze_page_balance
 from app.services.adaptive_table_layout_manager import (
@@ -49,6 +49,49 @@ ALIGNMENTS = {
     "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
 }
 
+_OOXML_CHILD_ORDER = {
+    "tblPr": ("tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+              "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders",
+              "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription"),
+    "tcPr": ("cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap",
+             "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark", "headers"),
+    "pPr": ("pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+            "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
+            "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+            "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorInd", "suppressOverlap",
+            "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle",
+            "rPr", "sectPr"),
+    "rPr": ("rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike",
+            "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden",
+            "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect",
+            "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout",
+            "specVanish", "oMath"),
+    "sectPr": ("headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
+               "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign",
+               "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings"),
+}
+
+
+def _insert_schema_ordered(parent, node):
+    """Insert a w:* property in the OOXML schema order for known parents."""
+    parent_name = parent.tag.rsplit("}", 1)[-1]
+    child_order = _OOXML_CHILD_ORDER.get(parent_name)
+    if not child_order:
+        parent.append(node)
+        return
+    ranks = {name: index for index, name in enumerate(child_order)}
+    node_name = node.tag.rsplit("}", 1)[-1]
+    node_rank = ranks.get(node_name)
+    if node_rank is None:
+        parent.append(node)
+        return
+    for index, existing in enumerate(parent):
+        rank = ranks.get(existing.tag.rsplit("}", 1)[-1])
+        if rank is not None and rank > node_rank:
+            parent.insert(index, node)
+            return
+    parent.append(node)
+
 
 def _copy_xml_child(source_parent, target_parent, tag):
     """Replace one formatting property while leaving all content XML alone."""
@@ -58,7 +101,7 @@ def _copy_xml_child(source_parent, target_parent, tag):
     target = target_parent.find(qn(tag))
     if target is not None:
         target_parent.remove(target)
-    target_parent.append(deepcopy(source))
+    _insert_schema_ordered(target_parent, deepcopy(source))
     return True
 
 
@@ -148,7 +191,10 @@ def _apply_table_template(document, template_document):
                         "confidence_score": best_score})
         available.remove(source_index)
         source_pr, target_pr = source._tbl.tblPr, target._tbl.tblPr
-        for tag in ("w:tblBorders", "w:tblW", "w:tblLayout", "w:tblInd", "w:jc"):
+        # Width/grid values are calculated from the manuscript's available
+        # column geometry. Copying template widths here would conflict with
+        # the already-updated tblGrid and tcW values across renderers.
+        for tag in ("w:tblBorders", "w:tblLayout", "w:tblInd", "w:jc"):
             if _copy_xml_child(source_pr, target_pr, tag):
                 applied["tables"] += 1
         rows = min(len(target.rows), len(source.rows))
@@ -157,7 +203,7 @@ def _apply_table_template(document, template_document):
             for col_index in range(columns):
                 target_cell = target.rows[row_index].cells[col_index]
                 source_cell = source.rows[row_index].cells[col_index]
-                for tag in ("w:tcBorders", "w:shd", "w:tcW", "w:vAlign", "w:tcMar"):
+                for tag in ("w:tcBorders", "w:shd", "w:vAlign", "w:tcMar"):
                     if _copy_xml_child(source_cell._tc.tcPr, target_cell._tc.get_or_add_tcPr(), tag):
                         applied["cells"] += 1
                 for p_index, target_p in enumerate(target_cell.paragraphs):
@@ -296,14 +342,32 @@ def _format_equations(document, template_document):
                 paragraph.paragraph_format.keep_together = True
                 formatted += 1
     names = {value: key for key, value in ALIGNMENTS.items()}
+    math_alignment = names.get(chosen)
+    math_properties_updated = 0
+    if math_alignment:
+        for paragraph in _document_paragraphs(document):
+            if not get_equation_elements(paragraph):
+                continue
+            for math_paragraph in paragraph._p.xpath(".//m:oMathPara"):
+                math_properties = math_paragraph.find(qn("m:oMathParaPr"))
+                if math_properties is None:
+                    math_properties = OxmlElement("m:oMathParaPr")
+                    math_paragraph.insert(0, math_properties)
+                math_jc = math_properties.find(qn("m:jc"))
+                if math_jc is None:
+                    math_jc = OxmlElement("m:jc")
+                    math_properties.append(math_jc)
+                math_jc.set(qn("m:val"), math_alignment)
+                math_properties_updated += 1
     return {"manuscript_equation_paragraphs": equation_paragraphs,
             "template_equation_samples": len(source_alignments),
             "template_numbered_equation_paragraphs": template_numbered,
             "manuscript_numbered_equation_paragraphs": manuscript_numbered,
-            "alignment_applied": names.get(chosen), "alignment_confidence": round(confidence, 3),
+            "alignment_applied": math_alignment, "alignment_confidence": round(confidence, 3),
             "formatted_paragraphs": formatted,
             "unsupported_or_unresolved": max(0, equation_paragraphs - formatted),
-            "equation_xml_modified": False}
+            "math_paragraph_alignment_properties_updated": math_properties_updated,
+            "equation_content_xml_modified": False}
 
 
 def get_target_column_layout(page_profile):
@@ -398,6 +462,19 @@ def apply_aggregated_paragraph_format(paragraph, rules):
         if value is not None:
             setattr(paragraph_format, attribute, Pt(value))
             applied.append(name)
+
+    line_spacing = safe_value("line_spacing")
+    if isinstance(line_spacing, dict) and isinstance(line_spacing.get("value"), (int, float)):
+        if line_spacing.get("unit") == "line_multiple":
+            paragraph_format.line_spacing = float(line_spacing["value"])
+        else:
+            paragraph_format.line_spacing = Pt(line_spacing["value"])
+            if line_spacing.get("line_rule") == "atLeast":
+                paragraph_format.line_spacing_rule = WD_LINE_SPACING.AT_LEAST
+        applied.append("line_spacing")
+    elif isinstance(line_spacing, (int, float)):
+        paragraph_format.line_spacing = float(line_spacing)
+        applied.append("line_spacing")
 
     first_line = safe_value("first_line_indent_pt")
     hanging = safe_value("hanging_indent_pt")

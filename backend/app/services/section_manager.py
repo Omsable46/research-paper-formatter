@@ -13,7 +13,20 @@ def set_column_count(section_properties, count):
 
     if cols is None:
         cols = OxmlElement("w:cols")
-        section_properties.append(cols)
+        section_order = (
+            "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
+            "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign",
+            "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings",
+        )
+        ranks = {name: index for index, name in enumerate(section_order)}
+        new_rank = ranks["cols"]
+        for index, child in enumerate(section_properties):
+            rank = ranks.get(child.tag.rsplit("}", 1)[-1])
+            if rank is not None and rank > new_rank:
+                section_properties.insert(index, cols)
+                break
+        else:
+            section_properties.append(cols)
 
     cols.set(qn("w:num"), str(count))
 

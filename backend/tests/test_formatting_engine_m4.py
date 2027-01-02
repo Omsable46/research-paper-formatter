@@ -149,6 +149,16 @@ def test_applies_consistent_paragraph_formatting():
             "coverage": 1.0,
             "sample_count": 5,
         },
+        "line_spacing": {
+            "value": {
+                "value": 18.0,
+                "unit": "pt",
+                "line_rule": "exact",
+            },
+            "status": "consistent",
+            "coverage": 1.0,
+            "sample_count": 5,
+        },
     }
 
     applied = apply_aggregated_paragraph_format(
@@ -157,8 +167,10 @@ def test_applies_consistent_paragraph_formatting():
 
     assert paragraph.alignment == WD_ALIGN_PARAGRAPH.JUSTIFY
     assert paragraph.paragraph_format.space_after == Pt(6)
+    assert paragraph.paragraph_format.line_spacing == Pt(18)
     assert "alignment" in applied
     assert "space_after_pt" in applied
+    assert "line_spacing" in applied
 
 
 def test_does_not_apply_insufficient_coverage():

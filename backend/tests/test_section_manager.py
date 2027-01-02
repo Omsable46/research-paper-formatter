@@ -88,3 +88,22 @@ def test_get_column_count_defaults_to_one_column():
     assert section_manager.get_column_count(
         document._element.body.sectPr
     ) == 1
+
+
+def test_column_properties_are_inserted_before_document_grid():
+    document = Document()
+    sect_pr = document._element.body.sectPr
+    existing_cols = sect_pr.find(qn("w:cols"))
+    if existing_cols is not None:
+        sect_pr.remove(existing_cols)
+    existing_grid = sect_pr.find(qn("w:docGrid"))
+    if existing_grid is not None:
+        sect_pr.remove(existing_grid)
+    doc_grid = OxmlElement("w:docGrid")
+    sect_pr.append(doc_grid)
+
+    section_manager.set_column_count(sect_pr, 2)
+
+    children = [child.tag.rsplit("}", 1)[-1] for child in sect_pr]
+    assert children.index("cols") < children.index("docGrid")
+    assert sect_pr.find(qn("w:cols")).get(qn("w:num")) == "2"
