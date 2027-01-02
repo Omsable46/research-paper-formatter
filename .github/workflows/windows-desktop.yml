@@ -1,0 +1,135 @@
+name: Windows desktop packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      LIBREOFFICE_VERSION: 26.8.4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/workflows/windows-desktop.yml
+            backend/app/
+            backend/build_desktop_backend.py
+            backend/desktop_entry.py
+            backend/requirements-packaging.txt
+            backend/requirements.txt
+            backend/smoke_test_desktop_backend.py
+            frontend/
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Verify private documents are absent from the build workspace
+        shell: pwsh
+        run: |
+          if (Test-Path "storage") { throw "Storage data must not enter the packaging workspace." }
+          $privateFiles = Get-ChildItem "backend" -Recurse -File -Include *.docx,*.pdf,*.db
+          if ($privateFiles) { throw "Private document or database found in packaging workspace." }
+
+      - name: Install existing frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install backend and packaging dependencies
+        run: python -m pip install -r backend/requirements-packaging.txt
+
+      - name: Build PyInstaller backend sidecar
+        run: python backend/build_desktop_backend.py
+
+      - name: Stage LibreOffice runtime
+        shell: pwsh
+        run: |
+          $version = $env:LIBREOFFICE_VERSION
+          $file = "LibreOffice_${version}_Win_x86-64.msi"
+          $base = "https://download.documentfoundation.org/libreoffice/stable/$version/win/x86_64"
+          $msi = Join-Path $env:RUNNER_TEMP $file
+          $checksumFile = "$msi.sha256"
+          Invoke-WebRequest "$base/$file" -OutFile $msi
+          Invoke-WebRequest "$base/$file.sha256" -OutFile $checksumFile
+          $checksumText = Get-Content $checksumFile -Raw
+          $checksumMatch = [regex]::Match($checksumText, '[0-9a-fA-F]{64}')
+          if (-not $checksumMatch.Success) { throw "LibreOffice checksum file was not understood." }
+          $expected = $checksumMatch.Value.ToLowerInvariant()
+          $actual = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "LibreOffice MSI SHA-256 mismatch." }
+          $extract = Join-Path $env:RUNNER_TEMP "LibreOffice-admin"
+          $arguments = "/a `"$msi`" TARGETDIR=`"$extract`" /qn /norestart"
+          $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "LibreOffice administrative extraction failed with $($process.ExitCode)." }
+          $soffice = Get-ChildItem $extract -Filter soffice.exe -File -Recurse | Select-Object -First 1
+          if (-not $soffice) { throw "LibreOffice soffice.exe was not found after extraction." }
+          $loRoot = $soffice.Directory.Parent.FullName
+          $resourceTarget = Join-Path $PWD "frontend/src-tauri/resources/LibreOffice"
+          Copy-Item (Join-Path $loRoot "*") $resourceTarget -Recurse -Force
+
+      - name: Smoke test packaged upload, analysis, formatting, and PDF workflow
+        shell: pwsh
+        run: |
+          $env:RPF_LIBREOFFICE_PATH = (Resolve-Path "frontend/src-tauri/resources/LibreOffice/program/soffice.exe").Path
+          python backend/smoke_test_desktop_backend.py
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked
+
+      - name: Build NSIS installer
+        working-directory: frontend
+        run: cargo tauri build --bundles nsis
+
+      - name: Stage installer and portable ZIP
+        shell: pwsh
+        run: |
+          $artifacts = Join-Path $env:RUNNER_TEMP "rpf-release-artifacts"
+          New-Item -ItemType Directory -Path $artifacts | Out-Null
+          $installer = Get-ChildItem "frontend/src-tauri/target/release/bundle/nsis" -Filter "*.exe" -File | Where-Object { $_.Name -like "*-setup.exe" } | Select-Object -First 1
+          if (-not $installer) { throw "Tauri did not produce an NSIS setup executable." }
+          Copy-Item $installer.FullName (Join-Path $artifacts "ResearchPaperFormatter-Setup.exe")
+
+          $portableRoot = Join-Path $env:RUNNER_TEMP "rpf-portable-installed"
+          New-Item -ItemType Directory -Path $portableRoot | Out-Null
+          $installArgs = "/S /D=$portableRoot"
+          $installProcess = Start-Process $installer.FullName -ArgumentList $installArgs -Wait -PassThru
+          if ($installProcess.ExitCode -ne 0) { throw "Could not stage the installer payload for portable packaging." }
+          $appExe = Get-ChildItem $portableRoot -Filter "*.exe" -File -Recurse | Where-Object { $_.Name -notlike "unins*" -and $_.Name -notlike "rpf-backend*" } | Select-Object -First 1
+          if (-not $appExe) { throw "The installed application executable was not found." }
+          $portableDir = Join-Path $env:RUNNER_TEMP "rpf-portable-package"
+          New-Item -ItemType Directory -Path $portableDir | Out-Null
+          Get-ChildItem $portableRoot -Force | Where-Object { $_.Name -notlike "unins*" } | ForEach-Object {
+            Copy-Item $_.FullName $portableDir -Recurse -Force
+          }
+          Set-Content (Join-Path $portableDir "portable.flag") "portable"
+          New-Item -ItemType Directory (Join-Path $portableDir "PortableData") | Out-Null
+          Set-Content (Join-Path $portableDir "PORTABLE_README.txt") "Extract this folder to a writable location and run $($appExe.Name). Your jobs, uploads, outputs, database and logs are stored in PortableData. Back up PortableData before removing this folder."
+          Compress-Archive -Path (Join-Path $portableDir "*") -DestinationPath (Join-Path $artifacts "ResearchPaperFormatter-Portable.zip")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ResearchPaperFormatter-Windows-x64
+          path: |
+            ${{ runner.temp }}\rpf-release-artifacts\ResearchPaperFormatter-Setup.exe
+            ${{ runner.temp }}\rpf-release-artifacts\ResearchPaperFormatter-Portable.zip
+          if-no-files-found: error
+          retention-days: 30
