@@ -127,6 +127,63 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --locked
 
+      - name: Diagnose Tauri build inputs
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tauriRoot = (Resolve-Path "src-tauri").Path
+          $requiredFiles = @(
+            "src-tauri/Cargo.toml",
+            "src-tauri/build.rs",
+            "src-tauri/tauri.conf.json",
+            "src-tauri/capabilities/default.json",
+            "src-tauri/src/main.rs",
+            "src-tauri/binaries/rpf-backend-x86_64-pc-windows-msvc.exe",
+            "src-tauri/resources/LibreOffice/program/soffice.exe",
+            "src-tauri/resources/THIRD_PARTY_NOTICES.md"
+          )
+          foreach ($path in $requiredFiles) {
+            if (-not (Test-Path $path -PathType Leaf)) { throw "Missing Tauri build input: $path" }
+          }
+
+          $entries = @(Get-ChildItem -LiteralPath $tauriRoot -Force -Recurse -ErrorAction Stop)
+          $files = @($entries | Where-Object { -not $_.PSIsContainer })
+          Write-Host "Tauri root: $tauriRoot"
+          Write-Host "Recursive input listing ($($files.Count) files):"
+          foreach ($file in $files) {
+            $relative = [System.IO.Path]::GetRelativePath($tauriRoot, $file.FullName)
+            Write-Host ("{0}`t{1}`t{2:o}" -f $relative, $file.Length, $file.LastWriteTimeUtc)
+          }
+
+          $reparsePoints = @($entries | Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 })
+          if ($reparsePoints.Count -gt 0) {
+            $paths = $reparsePoints | ForEach-Object { $_.FullName }
+            throw "Unexpected reparse point(s) in Tauri build inputs:`n$($paths -join "`n")"
+          }
+
+          $lfsPointers = @()
+          foreach ($file in $files) {
+            try {
+              $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+              $stream = [System.IO.File]::Open($file.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+              try {
+                $prefix = New-Object byte[] 80
+                $count = $stream.Read($prefix, 0, $prefix.Length)
+                $header = [System.Text.Encoding]::ASCII.GetString($prefix, 0, $count)
+                if ($header.StartsWith("version https://git-lfs.github.com/spec/v1")) { $lfsPointers += $file.FullName }
+              } finally {
+                $stream.Dispose()
+              }
+            } catch {
+              throw "Cannot read Tauri build input '$($file.FullName)': $($_.Exception.Message)"
+            }
+          }
+          if ($lfsPointers.Count -gt 0) { throw "Git LFS pointer(s) found instead of materialized files:`n$($lfsPointers -join "`n")" }
+
+          cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata validation failed for src-tauri/Cargo.toml." }
+
       - name: Build NSIS installer
         working-directory: frontend
         run: cargo tauri build --bundles nsis

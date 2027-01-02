@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "Local research paper formatting desktop application"
 authors = ["Research Paper Formatter contributors"]
 edition = "2021"
+# These CI-staged payloads are read by Tauri from the working tree. Excluding
+# them from Cargo's package file scan keeps its build-script fingerprint walk
+# away from the large LibreOffice tree and generated sidecar binary.
+exclude = ["resources/LibreOffice", "resources/LibreOffice/**", "binaries/", "binaries/**"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
