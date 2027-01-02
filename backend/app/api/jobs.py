@@ -46,10 +46,10 @@ from app.services.validation_report_builder import (
 
 from app.services.ai_analysis_service import analyse_with_ai
 from app.services.rendered_pdf_validator import validate_rendered_pdf
+from app.core.paths import data_directory
 router = APIRouter()
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-OUTPUT_DIR = PROJECT_ROOT / "storage" / "outputs"
+OUTPUT_DIR = data_directory("outputs")
 
 
 def _save_rendered_pdf_validation(job_id, job, preview_path):

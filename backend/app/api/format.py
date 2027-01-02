@@ -16,12 +16,12 @@ from app.services.reference_template_analyser import (
 from app.services.formatting_engine_v2 import (
     format_manuscript_v2
 )
+from app.core.paths import data_directory
 
 
 router = APIRouter()
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-OUTPUT_DIR = PROJECT_ROOT / "storage" / "outputs"
+OUTPUT_DIR = data_directory("outputs")
 
 
 @router.post("/format-document")

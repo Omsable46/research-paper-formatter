@@ -9,6 +9,12 @@ def get_libreoffice_executable():
     Returns the executable path.
     """
 
+    configured = os.environ.get("RPF_LIBREOFFICE_PATH")
+    if configured:
+        candidate = Path(configured)
+        if candidate.is_file():
+            return str(candidate)
+
     # Check PATH first.
     for executable in ("soffice", "libreoffice", "soffice.exe"):
         found = shutil.which(executable)

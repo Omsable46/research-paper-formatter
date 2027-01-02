@@ -5,10 +5,10 @@ import uuid
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from app.services.job_service import create_job
 from app.services.template_registry import get_template
+from app.core.paths import data_directory
 router = APIRouter()
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-UPLOAD_DIR = PROJECT_ROOT / "storage" / "uploads"
+UPLOAD_DIR = data_directory("uploads")
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 

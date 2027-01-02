@@ -1,8 +1,7 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./App.css";
-
-const API_BASE = "/api";
+import { backendFetch, backendLink, getBackendBase } from "./backendClient.js";
 
 function StatusBadge({ status }) {
   const value = String(status || "UNKNOWN").toUpperCase();
@@ -58,6 +57,8 @@ function Workflow({ stage }) {
 }
 
 function App() {
+  const [apiBase, setApiBase] = useState("/api");
+  const [downloadLinks, setDownloadLinks] = useState(null);
   const [journalFile, setJournalFile] = useState(null);
   const [manuscriptFile, setManuscriptFile] = useState(null);
 
@@ -70,10 +71,28 @@ function App() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    getBackendBase().then(setApiBase).catch((err) => {
+      setError(`Could not connect to the local backend: ${err.message}`);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!jobId || stage !== "formatted") return;
+    Promise.all([
+      backendLink(`/jobs/${jobId}/download`),
+      backendLink(`/jobs/${jobId}/preview`),
+      backendLink(`/jobs/${jobId}/report`),
+    ]).then(([download, preview, report]) => {
+      setDownloadLinks({ download, preview, report });
+    });
+  }, [jobId, stage]);
+
   const clearJobResults = () => {
     setJobId(null);
     setAnalysis(null);
     setFormatResult(null);
+    setDownloadLinks(null);
     setStage("idle");
     setMessage("");
     setError("");
@@ -119,7 +138,7 @@ function App() {
       formData.append("journal_sample", journalFile);
       formData.append("manuscript", manuscriptFile);
 
-      const uploadResponse = await fetch(`${API_BASE}/upload`, {
+      const uploadResponse = await backendFetch("/upload", {
         method: "POST",
         body: formData,
       });
@@ -142,9 +161,9 @@ function App() {
       setStage("analysing");
       setMessage("Upload complete. Analysing both documents...");
 
-      const analysisResponse = await fetch(
-        `${API_BASE}/jobs/${newJobId}/analyse`,
-        { method: "POST" }
+      const analysisResponse = await backendFetch(
+        `/jobs/${newJobId}/analyse`,
+        { method: "POST" },
       );
 
       const analysisData = await analysisResponse.json();
@@ -179,7 +198,7 @@ function App() {
     setStage("formatting");
 
     try {
-      const response = await fetch(`${API_BASE}/jobs/${jobId}/format`, {
+      const response = await backendFetch(`/jobs/${jobId}/format`, {
         method: "POST",
       });
 
@@ -607,14 +626,20 @@ function App() {
               <div className="download-actions">
                 <a
                   className="primary-button download-button"
-                  href={`${API_BASE}/jobs/${jobId}/download`}
+                  href={
+                    downloadLinks?.download ||
+                    `${apiBase}/jobs/${jobId}/download`
+                  }
                 >
                   ↓ Download DOCX
                 </a>
 
                 <a
                   className="secondary-button"
-                  href={`${API_BASE}/jobs/${jobId}/preview`}
+                  href={
+                    downloadLinks?.preview ||
+                    `${apiBase}/jobs/${jobId}/preview`
+                  }
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -623,7 +648,10 @@ function App() {
 
                 <a
                   className="secondary-button"
-                  href={`${API_BASE}/jobs/${jobId}/report`}
+                  href={
+                    downloadLinks?.report ||
+                    `${apiBase}/jobs/${jobId}/report`
+                  }
                   target="_blank"
                   rel="noreferrer"
                 >

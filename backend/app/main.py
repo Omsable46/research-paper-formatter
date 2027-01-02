@@ -3,6 +3,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+import hmac
+import os
 from app.models.database import init_db
 from app.api.upload import router as upload_router
 from app.api.template import router as template_router
@@ -22,11 +25,30 @@ def initialize_database():
 # Allow React frontend to communicate with backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def require_desktop_session(request, call_next):
+    """Require the per-launch capability token in packaged desktop mode."""
+    expected = os.environ.get("RPF_SESSION_TOKEN")
+    if expected and request.url.path != "/health" and request.method != "OPTIONS":
+        supplied = request.headers.get("x-rpf-session") or request.query_params.get("session", "")
+        if not hmac.compare_digest(supplied, expected):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "This local request is not authorized."},
+            )
+    return await call_next(request)
 
 
 @app.get("/")

@@ -1,0 +1,191 @@
+"""Windows-runner smoke test for the packaged FastAPI sidecar."""
+
+from __future__ import annotations
+
+import json
+import io
+import os
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from docx import Document
+
+
+def main() -> None:
+    if os.name != "nt":
+        raise SystemExit("This packaged-sidecar smoke test runs on Windows.")
+    executable = (
+        Path(__file__).resolve().parent
+        / ".desktop-build"
+        / "dist"
+        / "rpf-backend.exe"
+    )
+    if not executable.is_file():
+        raise SystemExit(f"Packaged backend was not found: {executable}")
+
+    with socket.socket() as port_socket:
+        port_socket.bind(("127.0.0.1", 0))
+        port = port_socket.getsockname()[1]
+
+    token = "desktop-smoke-test-token"
+    with tempfile.TemporaryDirectory(prefix="rpf-sidecar-smoke-") as data_dir:
+        environment = os.environ.copy()
+        environment["RPF_SESSION_TOKEN"] = token
+        environment["RPF_LOG_DIR"] = str(Path(data_dir) / "logs")
+        process = subprocess.Popen(
+            [
+                str(executable),
+                "--host", "127.0.0.1",
+                "--port", str(port),
+                "--data-dir", data_dir,
+                "--mode", "installed",
+            ],
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            health_url = f"http://127.0.0.1:{port}/health"
+            for _ in range(60):
+                if process.poll() is not None:
+                    raise RuntimeError(f"Backend exited with code {process.returncode}.")
+                try:
+                    with urllib.request.urlopen(health_url, timeout=1) as response:
+                        if response.status == 200:
+                            break
+                except (urllib.error.URLError, TimeoutError):
+                    time.sleep(0.5)
+            else:
+                raise RuntimeError("Backend health check timed out.")
+
+            protected_url = f"http://127.0.0.1:{port}/api/templates"
+            try:
+                urllib.request.urlopen(protected_url, timeout=2)
+            except urllib.error.HTTPError as error:
+                if error.code != 401:
+                    raise
+            else:
+                raise RuntimeError("Protected API accepted a request without its token.")
+
+            request = urllib.request.Request(
+                protected_url,
+                headers={"X-RPF-Session": token},
+            )
+            with urllib.request.urlopen(request, timeout=2) as response:
+                payload = json.loads(response.read())
+                if response.status != 200 or payload.get("status") != "success":
+                    raise RuntimeError("Token-authenticated API check failed.")
+
+            def make_docx(path: Path, title: str, unique_text: str) -> None:
+                document = Document()
+                document.add_heading(title, 0)
+                document.add_heading("Abstract", level=1)
+                document.add_paragraph(unique_text)
+                document.add_heading("Introduction", level=1)
+                document.add_paragraph("Generated local smoke-test content.")
+                table = document.add_table(rows=1, cols=2)
+                table.cell(0, 0).text = "Measure"
+                table.cell(0, 1).text = "Value"
+                document.add_heading("References", level=1)
+                document.add_paragraph("Generated fixture; no external citation.")
+                document.save(path)
+
+            sample_path = Path(data_dir) / "generated-template.docx"
+            manuscript_path = Path(data_dir) / "generated-manuscript.docx"
+            preserved_text = "Synthetic manuscript content preservation check 8742."
+            make_docx(sample_path, "Generated Publisher Sample", "Sample abstract.")
+            make_docx(manuscript_path, "Generated Manuscript", preserved_text)
+            boundary = "----RPF" + str(time.time_ns())
+            multipart = bytearray()
+            for field, filename, file_path in (
+                ("journal_sample", "sample.docx", sample_path),
+                ("manuscript", "manuscript.docx", manuscript_path),
+            ):
+                multipart.extend(
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n".encode()
+                )
+                multipart.extend(
+                    b"Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n"
+                )
+                multipart.extend(file_path.read_bytes())
+                multipart.extend(b"\r\n")
+            multipart.extend(f"--{boundary}--\r\n".encode())
+            upload_request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/upload",
+                data=bytes(multipart),
+                headers={
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "X-RPF-Session": token,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(upload_request, timeout=30) as response:
+                job_id = json.loads(response.read())["job_id"]
+
+            def post_json(path: str, timeout: int = 240) -> dict:
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=b"",
+                    headers={"X-RPF-Session": token},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    return json.loads(response.read())
+
+            analysed = post_json(f"/api/jobs/{job_id}/analyse")
+            if analysed.get("job_status") != "analysed":
+                raise RuntimeError("Generated-document analysis did not complete.")
+            formatted = post_json(f"/api/jobs/{job_id}/format")
+            if formatted.get("job_status") != "formatted":
+                raise RuntimeError("Generated-document formatting did not complete.")
+
+            download_request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/jobs/{job_id}/download",
+                headers={"X-RPF-Session": token},
+            )
+            with urllib.request.urlopen(download_request, timeout=30) as response:
+                generated = Document(io.BytesIO(response.read()))
+            generated_text = "\n".join(paragraph.text for paragraph in generated.paragraphs)
+            if preserved_text not in generated_text:
+                raise RuntimeError("Formatted DOCX did not preserve the generated manuscript text.")
+
+            report_request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/jobs/{job_id}/report",
+                headers={"X-RPF-Session": token},
+            )
+            with urllib.request.urlopen(report_request, timeout=30) as response:
+                if json.loads(response.read()).get("job_status") != "formatted":
+                    raise RuntimeError("Formatted job report was not available.")
+
+            preview_request = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/jobs/{job_id}/preview",
+                headers={"X-RPF-Session": token},
+            )
+            with urllib.request.urlopen(preview_request, timeout=90) as response:
+                if response.headers.get_content_type() != "application/pdf":
+                    raise RuntimeError("Preview endpoint did not return a PDF.")
+                if not response.read(5).startswith(b"%PDF-"):
+                    raise RuntimeError("Preview endpoint returned an invalid PDF header.")
+
+            expected_db = Path(data_dir) / "research_paper_formatter.db"
+            if not expected_db.is_file():
+                raise RuntimeError("SQLite was not initialized in the isolated data directory.")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+    print(
+        "Packaged sidecar workflow passed: health, session auth, isolated SQLite, "
+        "upload, analysis, format, DOCX download/content, report, and PDF preview."
+    )
+
+
+if __name__ == "__main__":
+    main()

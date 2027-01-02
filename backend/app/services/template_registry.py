@@ -4,13 +4,11 @@ import uuid
 import hashlib
 
 from datetime import datetime, timezone
-from pathlib import Path
-
 from app.models.database import get_connection
+from app.core.paths import data_directory
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-TEMPLATE_DIR = PROJECT_ROOT / "storage" / "templates"
+TEMPLATE_DIR = data_directory("templates")
 
 
 def timestamp():

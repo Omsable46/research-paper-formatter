@@ -1,9 +1,8 @@
 
 import sqlite3
-from pathlib import Path
+from app.core.paths import data_root
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-STORAGE_DIR = PROJECT_ROOT / "storage"
+STORAGE_DIR = data_root()
 DATABASE_PATH = STORAGE_DIR / "research_paper_formatter.db"
 
 
