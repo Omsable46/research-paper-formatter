@@ -1,7 +1,7 @@
 from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import hmac
@@ -70,6 +70,20 @@ def health_check():
         "status": "healthy",
         "application": "Research Paper Formatter"
     }
+
+
+@app.post("/__desktop/shutdown")
+def request_desktop_shutdown():
+    """Gracefully stop only the packaged local sidecar after an authorized request."""
+    if os.environ.get("RPF_DESKTOP_MODE") != "1":
+        raise HTTPException(status_code=404, detail="Not found.")
+
+    request_shutdown = getattr(app.state, "desktop_shutdown", None)
+    if not callable(request_shutdown):
+        raise HTTPException(status_code=503, detail="Desktop shutdown is unavailable.")
+
+    request_shutdown()
+    return {"status": "shutting_down"}
 
 
 app.include_router(

@@ -11,8 +11,121 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
-from docx import Document
+from typing import Iterator
+
+
+def request_graceful_shutdown(port: int, token: str, timeout: float = 5) -> bool:
+    """Ask the authenticated desktop-only route to stop Uvicorn cleanly."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/__desktop/shutdown",
+        data=b"",
+        headers={"X-RPF-Session": token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return 200 <= response.status < 300
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return False
+
+
+def _terminate_process_tree(process: subprocess.Popen, force: bool = False) -> None:
+    if os.name == "nt":
+        command = ["taskkill", "/PID", str(process.pid), "/T"]
+        if force:
+            command.append("/F")
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    elif process.poll() is None:
+        process.terminate()
+
+
+def _force_stop_process_tree(process: subprocess.Popen) -> None:
+    """Kill a PyInstaller bootloader and its child if graceful exit failed."""
+    if os.name == "nt" and process.poll() is None:
+        try:
+            _terminate_process_tree(process, force=True)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    if process.poll() is None:
+        process.kill()
+
+
+def _close_parent_streams(process: subprocess.Popen) -> None:
+    for stream_name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, stream_name, None)
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def stop_backend(
+    process: subprocess.Popen,
+    port: int,
+    token: str,
+    graceful_timeout: float = 20,
+    terminate_timeout: float = 5,
+    kill_timeout: float = 10,
+) -> None:
+    """Stop the sidecar, confirm its exit, and escalate without leaving children."""
+    if process.poll() is None and request_graceful_shutdown(port, token):
+        try:
+            process.wait(timeout=graceful_timeout)
+        except subprocess.TimeoutExpired:
+            pass
+
+    if process.poll() is None:
+        try:
+            _terminate_process_tree(process)
+        except OSError:
+            if process.poll() is None:
+                raise
+
+        try:
+            process.wait(timeout=terminate_timeout)
+        except subprocess.TimeoutExpired:
+            _force_stop_process_tree(process)
+            process.wait(timeout=kill_timeout)
+
+    if process.poll() is None:
+        raise RuntimeError("Packaged backend is still running after shutdown escalation.")
+
+    # wait() is intentional even when poll() already observed exit: it reaps the
+    # direct child and confirms the process handle is no longer active.
+    process.wait(timeout=kill_timeout)
+    _close_parent_streams(process)
+
+
+@contextmanager
+def backend_cleanup(process: subprocess.Popen, port: int, token: str) -> Iterator[None]:
+    """Always stop the sidecar; retain the smoke-test exception if cleanup fails."""
+    smoke_error = None
+    try:
+        yield
+    except BaseException as error:
+        smoke_error = error
+        raise
+    finally:
+        try:
+            stop_backend(process, port, token)
+        except BaseException as cleanup_error:
+            if smoke_error is None:
+                raise
+            smoke_error.add_note(f"Backend cleanup also failed: {cleanup_error!r}")
 
 
 def main() -> None:
@@ -48,7 +161,9 @@ def main() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        try:
+        with backend_cleanup(process, port, token):
+            from docx import Document
+
             health_url = f"http://127.0.0.1:{port}/health"
             for _ in range(60):
                 if process.poll() is not None:
@@ -66,8 +181,11 @@ def main() -> None:
             try:
                 urllib.request.urlopen(protected_url, timeout=2)
             except urllib.error.HTTPError as error:
-                if error.code != 401:
-                    raise
+                try:
+                    if error.code != 401:
+                        raise
+                finally:
+                    error.close()
             else:
                 raise RuntimeError("Protected API accepted a request without its token.")
 
@@ -174,13 +292,6 @@ def main() -> None:
             expected_db = Path(data_dir) / "research_paper_formatter.db"
             if not expected_db.is_file():
                 raise RuntimeError("SQLite was not initialized in the isolated data directory.")
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=10)
     print(
         "Packaged sidecar workflow passed: health, session auth, isolated SQLite, "
         "upload, analysis, format, DOCX download/content, report, and PDF preview."

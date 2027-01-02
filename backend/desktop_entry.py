@@ -48,7 +48,7 @@ def main() -> None:
     from app.main import app
     import uvicorn
 
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host="127.0.0.1",
         port=args.port,
@@ -56,6 +56,13 @@ def main() -> None:
         log_level="info",
         log_config=None,
     )
+    server = uvicorn.Server(config)
+    app.state.desktop_shutdown = lambda: setattr(server, "should_exit", True)
+    try:
+        server.run()
+    finally:
+        app.state.desktop_shutdown = None
+        logging.shutdown()
 
 
 if __name__ == "__main__":
