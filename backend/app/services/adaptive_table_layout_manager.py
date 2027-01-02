@@ -434,8 +434,6 @@ def adjust_table_column_widths(document):
 
     import re
 
-    from docx.oxml import OxmlElement
-
     reports = []
 
     def insert_row_property(row_properties, property_element):

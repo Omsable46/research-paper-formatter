@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 
 from docx import Document
+from docx.oxml import OxmlElement
 from docx.shared import Inches, Pt
 from docx.shared import RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
