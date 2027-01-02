@@ -8,7 +8,10 @@ from docx.shared import Pt, Inches
 REFERENCE_HEADINGS = {
     "references",
     "bibliography",
-    "works cited"
+    "works cited",
+    "literature cited",
+    "reference list",
+    "references and notes",
 }
 
 REFERENCE_NUMBER_PATTERN = re.compile(
@@ -260,19 +263,18 @@ def resolve_reference_alignment(alignment):
 def format_reference_paragraphs(
     document,
     formatting_rules=None,
-    font_name="Times New Roman",
-    font_size=9,
-    alignment=WD_ALIGN_PARAGRAPH.LEFT,
-    left_indent_inches=0.25,
-    first_line_indent_inches=-0.25,
-    space_after_pt=3
+    font_name=None,
+    font_size=None,
+    alignment=None,
+    left_indent_inches=None,
+    first_line_indent_inches=None,
+    space_after_pt=None
 ):
     """
     Apply journal-derived formatting to reference paragraphs.
 
-    Missing template properties use safe defaults.
-    Existing reference text, numbering, bold and italic
-    properties are preserved.
+    Missing template properties are left unchanged. Existing reference text,
+    numbering, bold and italic properties are preserved.
     """
 
     rules = formatting_rules or {}
@@ -280,15 +282,14 @@ def format_reference_paragraphs(
     # Use template values when available.
     # None means the template did not specify that property.
     font_name = rules.get("font_name") or font_name
-    font_size = rules.get("font_size_pt")
-    if font_size is None:
-        font_size = 9
+    font_size = rules.get("font_size_pt") if rules.get("font_size_pt") is not None else font_size
 
     rule_alignment = rules.get("alignment")
     if rule_alignment is not None:
         alignment = rule_alignment
 
-    alignment = resolve_reference_alignment(alignment)
+    if alignment is not None:
+        alignment = resolve_reference_alignment(alignment)
 
     rule_left_indent = rules.get("left_indent_inches")
     if rule_left_indent is not None:
@@ -309,24 +310,28 @@ def format_reference_paragraphs(
     for item in extracted:
         paragraph = item["paragraph"]
 
-        paragraph.alignment = alignment
+        if alignment is not None:
+            paragraph.alignment = alignment
 
-        paragraph.paragraph_format.left_indent = Inches(
-            left_indent_inches
-        )
+        if left_indent_inches is not None:
+            paragraph.paragraph_format.left_indent = Inches(
+                left_indent_inches
+            )
 
-        paragraph.paragraph_format.first_line_indent = Inches(
-            first_line_indent_inches
-        )
+        if first_line_indent_inches is not None:
+            paragraph.paragraph_format.first_line_indent = Inches(
+                first_line_indent_inches
+            )
 
-        paragraph.paragraph_format.space_after = Pt(
-            space_after_pt
-        )
+        if space_after_pt is not None:
+            paragraph.paragraph_format.space_after = Pt(space_after_pt)
 
         # Preserve existing bold and italic properties.
         for run in paragraph.runs:
-            run.font.name = font_name
-            run.font.size = Pt(font_size)
+            if font_name:
+                run.font.name = font_name
+            if font_size is not None:
+                run.font.size = Pt(font_size)
 
         formatted.append(item["paragraph_index"])
 
@@ -336,7 +341,7 @@ def format_reference_paragraphs(
         "applied_rules": {
             "font_name": font_name,
             "font_size_pt": font_size,
-            "alignment": str(alignment),
+            "alignment": str(alignment) if alignment is not None else None,
             "left_indent_inches": left_indent_inches,
             "first_line_indent_inches": first_line_indent_inches,
             "space_after_pt": space_after_pt

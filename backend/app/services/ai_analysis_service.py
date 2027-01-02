@@ -18,7 +18,15 @@ OLLAMA_MODEL = os.getenv(
     "OLLAMA_MODEL",
     "qwen2.5:3b"
 )
-TIMEOUT_SECONDS = 180
+try:
+    # AI is optional; cap the wait so deterministic analysis remains usable
+    # when a local Ollama instance is missing or unresponsive.
+    TIMEOUT_SECONDS = max(
+        1.0,
+        min(float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "15")), 120.0),
+    )
+except ValueError:
+    TIMEOUT_SECONDS = 15.0
 
 
 SYSTEM_PROMPT = """

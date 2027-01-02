@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-
+from app.models.database import init_db
 from app.api.upload import router as upload_router
 from app.api.template import router as template_router
 from app.api.manuscript import router as manuscript_router
@@ -16,7 +16,9 @@ app = FastAPI(
     description="Automated journal-style research paper formatting system",
     version="1.0.0"
 )
-
+@app.on_event("startup")
+def initialize_database():
+    init_db()
 # Allow React frontend to communicate with backend
 app.add_middleware(
     CORSMiddleware,

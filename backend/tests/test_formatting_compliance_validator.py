@@ -355,3 +355,47 @@ def test_insufficient_aggregated_evidence_is_not_checked(tmp_path):
 
     checks = report["checks"]["paragraphs"][0]["aggregated_checks"]
     assert "space_after_pt" not in checks
+
+
+def test_consistent_run_emphasis_is_independently_checked(tmp_path):
+    doc = Document()
+    paragraph = doc.add_paragraph()
+    run = paragraph.add_run("Consistently emphasized heading")
+    run.bold = True
+    run.italic = True
+    path = tmp_path / "run_emphasis.docx"
+    doc.save(path)
+
+    mapping = {
+        "paragraph_mappings": [{
+            "status": "matched",
+            "manuscript_paragraph_index": 0,
+            "template_role": "heading",
+            "formatting_rules": {},
+        }]
+    }
+    evidence = {
+        "minimum_samples": 2,
+        "minimum_coverage": 0.8,
+        "roles": {
+            "heading": {
+                "run_rules": {
+                    name: {
+                        "status": "consistent",
+                        "value": True,
+                        "sample_count": 3,
+                        "coverage": 1.0,
+                    }
+                    for name in ("bold", "italic")
+                }
+            }
+        },
+    }
+
+    report = validate_formatting_compliance(
+        path, create_template_profile(doc), mapping, evidence
+    )
+
+    checks = report["checks"]["paragraphs"][0]["aggregated_run_checks"]
+    assert checks["bold"]["status"] == "PASSED"
+    assert checks["italic"]["status"] == "PASSED"

@@ -106,6 +106,33 @@ def test_mapper_summary_counts_are_consistent():
         include_layout=False,
     )
 
+
+def test_mapper_reports_template_section_missing_from_manuscript():
+    template = Document(BytesIO(make_template()))
+    template.add_paragraph("Appendix")
+    template_stream = BytesIO()
+    template.save(template_stream)
+
+    result = build_template_manuscript_mapping(
+        template_stream.getvalue(),
+        make_manuscript(),
+        include_layout=False,
+    )
+
+    assert result["missing_sections"] == [
+        {
+            "section_type": "appendix",
+            "template_heading": "Appendix",
+            "status": "NOT_DETECTED",
+            "action": "Review whether this section is required and add it manually if appropriate.",
+        }
+    ]
+    assert result["summary"]["missing_template_sections"] == 1
+    assert any(
+        issue["type"] == "missing_section"
+        for issue in result["unresolved_issues"]
+    )
+
     summary = result["summary"]
 
     assert (
@@ -134,6 +161,7 @@ def test_mapper_rejects_empty_manuscript():
 
 
 
+
 def test_mapper_preserves_deep_formatting_evidence():
     result = build_template_manuscript_mapping(
         make_template(),
@@ -154,8 +182,28 @@ def test_mapper_preserves_deep_formatting_evidence():
         if item["manuscript_role"] == "title"
     )
 
-    assert title_mapping["evidence"]["formatting_evidence"]
-    assert title_mapping["evidence"]["formatting_evidence_count"] > 0
+    assert (
+        title_mapping["evidence"]["formatting_evidence_count"] > 0
+    )
+
+    assert "formatting_evidence" not in title_mapping["evidence"]
+
+    sample_indices = {
+        item["paragraph_index"]
+        for item in title_mapping["evidence"][
+            "template_sample_sections"
+        ]
+    }
+
+    central_evidence = [
+        item
+        for item in evidence["paragraphs"]
+        if item.get("location", {}).get("container") == "body"
+        and item.get("location", {}).get("paragraph") in sample_indices
+    ]
+
+    assert central_evidence
+
 
 
 def test_mapper_preserves_direct_run_formatting_source():
@@ -171,13 +219,23 @@ def test_mapper_preserves_direct_run_formatting_source():
         if item["manuscript_role"] == "title"
     )
 
-    template_evidence = title_mapping["evidence"][
+    sample_indices = {
+        item["paragraph_index"]
+        for item in title_mapping["evidence"][
+            "template_sample_sections"
+        ]
+    }
+
+    template_evidence = result["template_analysis"][
         "formatting_evidence"
-    ]
+    ]["paragraphs"]
 
-    title_evidence = template_evidence[0]
-
-    assert title_evidence["location"]["container"] == "body"
+    title_evidence = next(
+        item
+        for item in template_evidence
+        if item.get("location", {}).get("container") == "body"
+        and item.get("location", {}).get("paragraph") in sample_indices
+    )
 
     run_properties = [
         run["properties"]
@@ -189,6 +247,7 @@ def test_mapper_preserves_direct_run_formatting_source():
         and properties["bold"]["source"] == "direct_formatting"
         for properties in run_properties
     )
+
 
 
 def test_mapper_keeps_unknown_formatting_properties_unknown():

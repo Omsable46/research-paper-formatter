@@ -9,7 +9,10 @@ from io import BytesIO
 
 from docx import Document
 
-from app.services.manuscript_analyser import analyse_manuscript
+from app.services.manuscript_analyser import (
+    analyse_manuscript,
+    identify_section,
+)
 from app.services.document_classifier import classify_document
 from app.services.template_analyser_v2 import analyse_journal_template_v2
 from app.services.template_intelligence import (
@@ -69,6 +72,11 @@ def _match_template_rule(manuscript_role, role_rules):
                 "formatting_rules": rule,
                 "status": "matched",
                 "confidence": "medium" if exact_match else "low",
+                "confidence_score": round(
+                    min(0.95, (0.72 if exact_match else 0.52)
+                        + min(rule.get("sample_count", 0), 5) * 0.04),
+                    2,
+                ),
                 "confidence_basis": "semantic_role_match_only",
             }
 
@@ -79,6 +87,7 @@ def _match_template_rule(manuscript_role, role_rules):
         "formatting_rules": {},
         "status": "unmatched",
         "confidence": "low",
+        "confidence_score": 0.0,
         "confidence_basis": "no_matching_template_role",
     }
 
@@ -169,6 +178,7 @@ def _build_paragraph_mappings(
             "template_role": match["template_role"],
             "status": match["status"],
             "confidence": match["confidence"],
+            "confidence_score": match.get("confidence_score", 0.0),
             "confidence_basis": match["confidence_basis"],
             "formatting_rules": match["formatting_rules"],
 
@@ -195,13 +205,44 @@ def _build_paragraph_mappings(
                     }
                     for item in template_samples
                 ],
-                "evidence_source": "template_analyser_v2",
-                "formatting_evidence": template_evidence,
+                "evidence_source": "central_template_formatting_evidence",
                 "formatting_evidence_count": len(template_evidence),
             },
         })
 
     return mappings
+
+
+def _find_missing_template_sections(template_analysis, manuscript_analysis):
+    """Report recognizable sections present in the sample but absent in the paper.
+
+    Only explicit semantic headings shared by both documents are compared.
+    A sample may be an incomplete article, so these are review prompts rather
+    than hard requirements or instructions to create content.
+    """
+    expected = {}
+    for paragraph in template_analysis.get("paragraph_profiles", []):
+        text = paragraph.get("text_sample", "")
+        section_type = identify_section(text)
+        if section_type:
+            expected.setdefault(section_type, text)
+
+    present = {
+        item.get("section_type")
+        for item in manuscript_analysis.get("sections", [])
+        if item.get("section_type")
+    }
+
+    return [
+        {
+            "section_type": section_type,
+            "template_heading": heading,
+            "status": "NOT_DETECTED",
+            "action": "Review whether this section is required and add it manually if appropriate.",
+        }
+        for section_type, heading in expected.items()
+        if section_type not in present
+    ]
 
 
 def _resolve_object_template_section(
@@ -538,10 +579,21 @@ def build_template_manuscript_mapping(
 
     warnings = []
 
+    missing_sections = _find_missing_template_sections(
+        template_analysis,
+        manuscript_analysis,
+    )
+
     if unmatched:
         warnings.append(
             f"{len(unmatched)} manuscript paragraphs "
             "have no matching template formatting rule."
+        )
+
+    if missing_sections:
+        warnings.append(
+            f"{len(missing_sections)} recognizable template section(s) "
+            "were not detected in the manuscript and need author review."
         )
 
 
@@ -700,6 +752,7 @@ def build_template_manuscript_mapping(
                 "role_rules", {}
             ),
             "formatting_evidence": deep_formatting_evidence,
+            "deep_inspection": deep_inspection,
             "document_statistics": template_analysis.get(
                 "document_statistics", {}
             ),
@@ -729,9 +782,26 @@ def build_template_manuscript_mapping(
                 "statistics"
             ]["table_count"],
             "unused_template_roles": unused_template_roles,
+            "missing_template_sections": len(missing_sections),
         },
 
         "unmatched_elements": unmatched,
+        "missing_sections": missing_sections,
+        "unresolved_issues": [
+            *[
+                {
+                    "type": "unmatched_paragraph",
+                    "paragraph_index": item.get("manuscript_paragraph_index"),
+                    "text": item.get("manuscript_text"),
+                    "status": item.get("status"),
+                }
+                for item in unmatched
+            ],
+            *[
+                {"type": "missing_section", **item}
+                for item in missing_sections
+            ],
+        ],
 
         "layout_plan": layout_plan,
 

@@ -11,16 +11,25 @@ def current_timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+
 def create_job(
     original_sample_filename,
     original_manuscript_filename,
     sample_path,
     manuscript_path,
+    template_id=None,
+    template_profile=None,
 ):
-    """Create a new formatting job."""
+    """Create a formatting job using a new or saved publisher template."""
 
     job_id = uuid.uuid4().hex
     timestamp = current_timestamp()
+
+    serialized_profile = (
+        json.dumps(template_profile, ensure_ascii=False)
+        if template_profile is not None
+        else None
+    )
 
     with get_connection() as connection:
         connection.execute(
@@ -31,11 +40,13 @@ def create_job(
                 original_manuscript_filename,
                 sample_path,
                 manuscript_path,
+                template_id,
+                template_profile,
                 status,
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -43,6 +54,8 @@ def create_job(
                 original_manuscript_filename,
                 sample_path,
                 manuscript_path,
+                template_id,
+                serialized_profile,
                 "uploaded",
                 timestamp,
                 timestamp,
@@ -50,6 +63,7 @@ def create_job(
         )
 
     return get_job(job_id)
+
 
 
 def get_job(job_id):

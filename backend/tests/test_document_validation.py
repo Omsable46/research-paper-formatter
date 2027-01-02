@@ -126,6 +126,44 @@ def test_added_table_is_detected_by_object_validator(tmp_path):
     assert result["comparisons"]["tables"]["preserved"] is False
 
 
+def test_header_footer_text_is_checked_for_content_preservation(tmp_path):
+    original = tmp_path / "original.docx"
+    formatted = tmp_path / "formatted.docx"
+
+    document = Document()
+    document.sections[0].header.paragraphs[0].text = "Journal header"
+    document.sections[0].footer.paragraphs[0].text = "Page footer"
+    document.add_paragraph("Manuscript body")
+    document.save(original)
+    document.save(formatted)
+
+    result = validate_content_integrity(str(original), str(formatted))
+    assert result["checks"]["headers_footers"]["identical"] is True
+
+    changed = Document(formatted)
+    changed.sections[0].footer.paragraphs[0].text = "Changed footer"
+    changed.save(formatted)
+
+    result = validate_content_integrity(str(original), str(formatted))
+    assert result["checks"]["headers_footers"]["identical"] is False
+    assert result["all_content_preserved"] is False
+
+
+def test_nested_tables_are_counted_by_object_validator(tmp_path):
+    original = tmp_path / "original.docx"
+    formatted = tmp_path / "formatted.docx"
+
+    document = Document()
+    outer = document.add_table(rows=1, cols=1)
+    outer.cell(0, 0).add_table(rows=1, cols=1)
+    document.save(original)
+    document.save(formatted)
+
+    result = compare_document_objects(str(original), str(formatted))
+    assert result["original"]["tables"] == 2
+    assert result["all_content_objects_preserved"] is True
+
+
 import base64
 
 from docx.oxml import parse_xml

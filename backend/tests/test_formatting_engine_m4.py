@@ -128,6 +128,7 @@ from docx.shared import Pt
 
 from app.services.formatting_engine_v2 import (
     apply_aggregated_paragraph_format,
+    apply_aggregated_run_format,
 )
 
 
@@ -200,3 +201,34 @@ def test_preserves_explicit_zero_spacing():
 
     assert paragraph.paragraph_format.space_after == Pt(0)
     assert "space_after_pt" in applied
+
+
+def test_applies_only_consistent_observed_run_emphasis():
+    document = Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run("Title ")
+    paragraph.add_run("with emphasis")
+    rules = {
+        "bold": {
+            "value": True,
+            "status": "consistent",
+            "sample_count": 4,
+            "coverage": 1.0,
+        },
+        "italic": {
+            "value": False,
+            "status": "insufficient_coverage",
+            "sample_count": 1,
+            "coverage": 0.25,
+        },
+    }
+
+    applied = apply_aggregated_run_format(
+        paragraph,
+        rules,
+        {"minimum_samples": 2, "minimum_coverage": 0.8},
+    )
+
+    assert all(run.bold is True for run in paragraph.runs)
+    assert all(run.italic is None for run in paragraph.runs)
+    assert applied == ["bold"]

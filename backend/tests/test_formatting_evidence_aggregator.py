@@ -215,3 +215,36 @@ def test_high_coverage_can_be_consistent():
 
     assert rule["status"] == "consistent"
     assert rule["coverage"] == 0.8
+
+
+def test_aggregator_reads_central_template_evidence():
+    evidence = [
+        make_evidence(0, alignment="justify"),
+        make_evidence(1, alignment="justify"),
+    ]
+
+    mappings = [
+        {
+            "template_role": "body",
+            "evidence": {
+                "template_sample_sections": [
+                    {"paragraph_index": 0, "section": 1},
+                    {"paragraph_index": 1, "section": 1},
+                ],
+                "formatting_evidence_count": 2,
+            },
+        }
+    ]
+
+    result = aggregate_formatting_evidence(
+        mappings,
+        template_formatting_evidence={
+            "paragraphs": evidence,
+        },
+    )
+
+    rule = result["roles"]["body"]["paragraph_rules"]["alignment"]
+
+    assert rule["value"] == "justify"
+    assert rule["status"] == "consistent"
+    assert rule["sample_count"] == 2

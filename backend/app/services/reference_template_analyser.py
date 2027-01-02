@@ -7,7 +7,10 @@ from docx import Document
 REFERENCE_HEADINGS = {
     "references",
     "bibliography",
-    "works cited"
+    "works cited",
+    "literature cited",
+    "reference list",
+    "references and notes",
 }
 
 
@@ -56,6 +59,7 @@ def analyse_reference_template(file_source):
         }
 
     reference_paragraphs = []
+    numbered_count = 0
 
     for paragraph in document.paragraphs[heading_index + 1:]:
 
@@ -64,11 +68,13 @@ def analyse_reference_template(file_source):
         if not text:
             continue
 
-        # Ignore section labels such as (Periodicalstyle).
-        if not re.match(r"^\s*\[\d+\]", text):
-            continue
+        style_name = paragraph.style.name.lower() if paragraph.style else ""
+        if style_name.startswith("heading") and reference_paragraphs:
+            break
 
         reference_paragraphs.append(paragraph)
+        if re.match(r"^\s*(?:\[\d+\]|\d+[.)])\s*", text):
+            numbered_count += 1
 
         if len(reference_paragraphs) >= 20:
             break
@@ -76,7 +82,7 @@ def analyse_reference_template(file_source):
     if not reference_paragraphs:
         return {
             "success": False,
-            "error": "No numbered reference entries found."
+            "error": "No reference entries found."
         }
 
     alignments = Counter()
@@ -142,6 +148,12 @@ def analyse_reference_template(file_source):
                 if space_after else None
             ),
             "italic_reference_count": italic_usage,
-            "numbering_style": "NUMBERED"
+            "numbering_style": (
+                "NUMBERED"
+                if numbered_count == len(reference_paragraphs)
+                else "MIXED"
+                if numbered_count
+                else "AUTHOR_DATE_OR_UNNUMBERED"
+            )
         }
     }

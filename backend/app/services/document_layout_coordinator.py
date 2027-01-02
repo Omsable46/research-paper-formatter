@@ -1,6 +1,6 @@
 
 """Coordinate table and figure layout transitions in one DOCX pass."""
-
+from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 from docx.text.paragraph import Paragraph
 
@@ -13,7 +13,45 @@ from app.services.adaptive_layout_manager import (
     set_section_columns,
 )
 
+def _get_original_columns_at_position(
+    original_elements,
+    position,
+    final_section_properties,
+):
+    """
+    Return the column count governing an original body position.
 
+    A paragraph-level sectPr ends the section containing that
+    paragraph. Therefore, the first original section boundary at
+    or after the requested position determines its column count.
+    """
+    for element in original_elements[position:]:
+        if not element.tag.endswith("}p"):
+            continue
+
+        paragraph_properties = element.pPr
+
+        if paragraph_properties is None:
+            continue
+
+        section_properties = paragraph_properties.find(qn("w:sectPr"))
+
+        if section_properties is None:
+            continue
+
+        columns = section_properties.find(qn("w:cols"))
+
+        if columns is None:
+            return 1
+
+        return int(columns.get(qn("w:num"), "1"))
+
+    columns = final_section_properties.find(qn("w:cols"))
+
+    if columns is None:
+        return 1
+
+    return int(columns.get(qn("w:num"), "1"))
 def coordinate_document_layout(
     document,
     table_reports,
@@ -33,6 +71,12 @@ def coordinate_document_layout(
     # Capture the original body elements before inserting anything.
     original_elements = list(body.iterchildren())
 
+    has_original_section_boundaries = any(
+        element.tag.endswith("}p")
+        and element.pPr is not None
+        and element.pPr.find(qn("w:sectPr")) is not None
+        for element in original_elements
+    )
     regions = collect_layout_regions(
         document=document,
         table_reports=table_reports,
@@ -73,6 +117,8 @@ def coordinate_document_layout(
             })
             continue
 
+        previous_position = original_elements.index(previous_element)
+
         if not final_element.tag.endswith("}p") and not final_element.tag.endswith("}tbl"):
             skipped.append({
                 "region": region,
@@ -81,14 +127,32 @@ def coordinate_document_layout(
             continue
 
         try:
-            # End the preceding normal-column section.
+            # Preserve an existing publisher section boundary.
+            # Its column count describes the section ending at this paragraph.
             previous_paragraph = Paragraph(previous_element, document)
 
-            add_section_boundary_after(
-                document,
-                previous_paragraph,
-                columns=normal_columns,
+            previous_pPr = previous_paragraph._p.pPr
+            existing_boundary = (
+                previous_pPr.find(qn("w:sectPr"))
+                if previous_pPr is not None
+                else None
             )
+
+            if existing_boundary is None:
+                if has_original_section_boundaries:
+                    preceding_columns = _get_original_columns_at_position(
+                        original_elements=original_elements,
+                        position=previous_position,
+                        final_section_properties=body.sectPr,
+                    )
+                else:
+                    preceding_columns = normal_columns
+
+                add_section_boundary_after(
+                    document,
+                    previous_paragraph,
+                    columns=preceding_columns,
+                )
 
             # A table needs a spacer paragraph after it so the next
             # section boundary can be represented safely.
@@ -130,8 +194,12 @@ def coordinate_document_layout(
                 "reason": str(error),
             })
 
-    # Restore the document's final section to its normal column count.
-    set_section_columns(body.sectPr, normal_columns)
+    # Preserve existing publisher section layouts.
+    # Use the original boundary state captured before modifications.
+    # Documents without original paragraph-level boundaries retain
+    # the requested normal column count.
+    if not has_original_section_boundaries:
+        set_section_columns(body.sectPr, normal_columns)
 
     return {
         "status": "completed" if not skipped else "completed_with_warnings",

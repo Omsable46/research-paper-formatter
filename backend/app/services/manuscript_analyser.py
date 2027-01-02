@@ -1,6 +1,7 @@
 import re
 from io import BytesIO
 from docx import Document
+from docx.oxml.ns import qn
 
 
 SECTION_NAMES = {
@@ -28,10 +29,25 @@ SECTION_NAMES = {
         "acknowledgements",
         "acknowledgments"
     ],
+    "appendix": ["appendix", "appendices", "supplementary material"],
+    "funding": ["funding", "funding statement"],
+    "ethics": ["ethics", "ethical approval", "ethics statement"],
+    "data_availability": ["data availability", "data availability statement"],
+    "conflict_of_interest": [
+        "conflict of interest",
+        "conflicts of interest",
+        "competing interests",
+        "declaration of competing interest",
+    ],
+    "author_contributions": ["author contributions", "contributions"],
+    "abbreviations": ["abbreviations", "list of abbreviations"],
     "references": [
         "references",
         "bibliography",
-        "works cited"
+        "works cited",
+        "literature cited",
+        "reference list",
+        "references and notes",
     ]
 }
 
@@ -189,22 +205,133 @@ def analyse_manuscript(file_bytes):
 
             references.append(text)
 
-    # Analyse tables
+    # Analyse tables, including nested tables.
     tables = []
 
-    for index, table in enumerate(document.tables, start=1):
+    def add_table(table):
         tables.append({
-            "table_number": index,
+            "table_number": len(tables) + 1,
             "rows": len(table.rows),
             "columns": len(table.columns)
         })
+        for row in table.rows:
+            for cell in row.cells:
+                for nested_table in cell.tables:
+                    add_table(nested_table)
 
-    # Count embedded images
-    figure_count = len(document.inline_shapes)
+    for table in document.tables:
+        add_table(table)
+
+    # Inspect document objects that the paragraph-only analysis misses.
+    root = document._element
+    body_text_nodes = [
+        node.text or ""
+        for node in root.xpath(".//*[local-name()='t']")
+    ]
+    inline_drawing_count = len(root.xpath(".//wp:inline"))
+    floating_drawing_count = len(root.xpath(".//wp:anchor"))
+    equation_count = len(root.xpath(".//*[local-name()='oMath']"))
+    textbox_count = len(root.xpath(".//*[local-name()='txbxContent']"))
+    legacy_drawing_count = len(root.xpath(".//*[local-name()='pict']"))
+    figure_count = len(root.xpath(".//*[local-name()='blip']"))
+
+    from app.services.document_classifier import classify_document
+
+    classifications = classify_document(document)
+    author_information_candidates = [
+        {
+            "paragraph_index": item["index"],
+            "role": item["role"],
+            "text": item["text"],
+        }
+        for item in classifications
+        if item["role"] in {"author_metadata", "author_or_affiliation"}
+    ]
+    captions = [
+        {
+            "paragraph_index": item["index"],
+            "role": item["role"],
+            "text": item["text"],
+        }
+        for item in classifications
+        if item["role"] == "caption"
+    ]
+
+    header_footer_sections = []
+    for section_number, section in enumerate(document.sections, start=1):
+        header_footer_sections.append({
+            "section": section_number,
+            "header": [
+                paragraph.text
+                for paragraph in section.header.paragraphs
+                if paragraph.text.strip()
+            ],
+            "first_page_header": [
+                paragraph.text
+                for paragraph in section.first_page_header.paragraphs
+                if paragraph.text.strip()
+            ],
+            "even_page_header": [
+                paragraph.text
+                for paragraph in section.even_page_header.paragraphs
+                if paragraph.text.strip()
+            ],
+            "footer": [
+                paragraph.text
+                for paragraph in section.footer.paragraphs
+                if paragraph.text.strip()
+            ],
+            "first_page_footer": [
+                paragraph.text
+                for paragraph in section.first_page_footer.paragraphs
+                if paragraph.text.strip()
+            ],
+            "even_page_footer": [
+                paragraph.text
+                for paragraph in section.even_page_footer.paragraphs
+                if paragraph.text.strip()
+            ],
+        })
+
+    page_number_fields = []
+    header_footer_text_nodes = []
+    for part in document.part.package.parts:
+        part_name = str(part.partname)
+        if not (
+            part_name.startswith("/word/header")
+            or part_name.startswith("/word/footer")
+        ):
+            continue
+        element = getattr(part, "_element", None)
+        if element is None:
+            continue
+        header_footer_text_nodes.extend(
+            node.text or ""
+            for node in element.xpath(".//*[local-name()='t']")
+        )
+        for instruction in element.xpath(".//*[local-name()='instrText']"):
+            value = (instruction.text or "").strip()
+            if value:
+                page_number_fields.append({
+                    "part": part_name,
+                    "instruction": value,
+                    "field_kind": "complex",
+                })
+        for field in element.xpath(".//*[local-name()='fldSimple']"):
+            value = (field.get(qn("w:instr")) or "").strip()
+            if value:
+                page_number_fields.append({
+                    "part": part_name,
+                    "instruction": value,
+                    "field_kind": "simple",
+                })
 
     # Basic manuscript statistics
-    word_count = len(re.findall(r"\b[\w'-]+\b", full_text))
-    character_count = len(full_text)
+    all_document_text = "\n".join(
+        body_text_nodes + header_footer_text_nodes
+    )
+    word_count = len(re.findall(r"\b[\w'-]+\b", all_document_text))
+    character_count = len(all_document_text)
 
     return {
         "document_type": "DOCX",
@@ -222,12 +349,40 @@ def analyse_manuscript(file_bytes):
             "heading_count": len(headings),
             "reference_count": len(references),
             "table_count": len(tables),
-            "figure_count": figure_count
+            "figure_count": figure_count,
+            "inline_drawing_count": inline_drawing_count,
+            "floating_drawing_count": floating_drawing_count,
+            "equation_count": equation_count,
+            "textbox_count": textbox_count,
+            "legacy_drawing_count": legacy_drawing_count,
+            "caption_count": len(captions),
+            "author_information_candidate_count": len(
+                author_information_candidates
+            ),
+        },
+        "author_information_candidates": author_information_candidates,
+        "captions": captions,
+        "document_elements": {
+            "inline_drawings": inline_drawing_count,
+            "floating_drawings": floating_drawing_count,
+            "native_equations": equation_count,
+            "text_boxes": textbox_count,
+            "legacy_vml_drawings": legacy_drawing_count,
+            "headers_footers_by_section": header_footer_sections,
+            "page_number_fields": page_number_fields,
+            "text_inventory": {
+                "body_text_node_count": len(body_text_nodes),
+                "header_footer_text_node_count": len(
+                    header_footer_text_nodes
+                ),
+                "includes_tables_text_boxes_and_equations": True,
+            },
         },
         "analysis_notes": [
             "Title is provisionally identified from the first non-empty paragraph.",
-            "Author names and affiliations are not yet reliably separated.",
+            "Author and affiliation entries are heuristic candidates for author review.",
             "References are extracted as paragraphs, not bibliographically verified.",
-            "Figures count embedded inline images; floating images may not be included."
+            "Figure inventory includes inline and floating drawings, but not every drawing is necessarily a figure.",
+            "Equation, header/footer and page-number inventory does not verify rendered visual fidelity."
         ]
     }

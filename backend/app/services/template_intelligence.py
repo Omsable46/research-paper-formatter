@@ -1139,11 +1139,24 @@ def _extract_drawing_extents(archive):
                 )
             ).strip()
 
+            paragraph = equation.xpath("ancestor::*[local-name()='p'][1]")
+            alignment = None
+            paragraph_text = ""
+            if paragraph:
+                jc = paragraph[0].xpath("./*[local-name()='pPr']/*[local-name()='jc']")
+                alignment = jc[0].get(f"{{{W_NS}}}val") if jc else None
+                paragraph_text = "".join(
+                    node.text or "" for node in paragraph[0].xpath(".//*[local-name()='t']")
+                ).strip()
+
             equations.append({
                 "equation_id": f"equation_{equation_index}",
                 "part": part_name,
                 "text_preview": text[:200],
                 "has_content": bool(text),
+                "paragraph_alignment": alignment,
+                "paragraph_text_preview": paragraph_text[:250],
+                "numbered": bool(re.search(r"(?:\(\s*\d+(?:\.\d+)*\s*\)|\[\s*\d+(?:\.\d+)*\s*\])\s*$", paragraph_text)),
                 "extraction_status": "detected",
             })
 

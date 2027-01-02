@@ -9,7 +9,8 @@ def count_document_objects(document):
     return {
         "paragraphs": len(document.paragraphs),
 
-        "tables": len(document.tables),
+        # XPath includes nested tables, which document.tables omits.
+        "tables": len(root.xpath(".//w:tbl")),
 
         "inline_images": len(
             root.xpath(".//wp:inline")

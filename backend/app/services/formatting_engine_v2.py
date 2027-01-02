@@ -1,9 +1,12 @@
 
 from io import BytesIO
 from pathlib import Path
+import re
+from copy import deepcopy
 
 from docx import Document
 from docx.shared import Inches, Pt
+from docx.shared import RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from app.services.page_balancing_manager import analyze_page_balance
@@ -45,6 +48,262 @@ ALIGNMENTS = {
     "right": WD_ALIGN_PARAGRAPH.RIGHT,
     "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
 }
+
+
+def _copy_xml_child(source_parent, target_parent, tag):
+    """Replace one formatting property while leaving all content XML alone."""
+    source = source_parent.find(qn(tag)) if source_parent is not None else None
+    if source is None:
+        return False
+    target = target_parent.find(qn(tag))
+    if target is not None:
+        target_parent.remove(target)
+    target_parent.append(deepcopy(source))
+    return True
+
+
+def _nested_tables(tables):
+    for table in tables:
+        yield table
+        for row in table.rows:
+            for cell in row.cells:
+                yield from _nested_tables(cell.tables)
+
+
+def _table_caption(table):
+    element = table._tbl
+    node = element.getprevious()
+    while node is not None:
+        if node.tag.endswith("}p"):
+            text = "".join(node.xpath(".//w:t/text()") or []).strip()
+            if not text:
+                node = node.getprevious()
+                continue
+            if re.match(r"^(?:table|tab\.)\s*[0-9ivxlcdm]+", text, re.I):
+                return text
+            break
+        if node.tag.endswith("}tbl"):
+            break
+        node = node.getprevious()
+    return ""
+
+
+def _word_tokens(value):
+    return set(re.findall(r"[a-z0-9]+", (value or "").casefold()))
+
+
+def _table_similarity(target, source):
+    target_rows, source_rows = len(target.rows), len(source.rows)
+    target_cols, source_cols = len(target.columns), len(source.columns)
+    score = 0.32 if target_cols == source_cols else 0.0
+    score += 0.15 * (min(target_rows, source_rows) / max(target_rows, source_rows))
+    target_text = _word_tokens(" ".join(cell.text for row in target.rows for cell in row.cells))
+    source_text = _word_tokens(" ".join(cell.text for row in source.rows for cell in row.cells))
+    union = target_text | source_text
+    score += 0.35 * (len(target_text & source_text) / len(union) if union else 0)
+    if target.rows and source.rows:
+        target_head = _word_tokens(" ".join(cell.text for cell in target.rows[0].cells))
+        source_head = _word_tokens(" ".join(cell.text for cell in source.rows[0].cells))
+        head_union = target_head | source_head
+        score += 0.25 * (len(target_head & source_head) / len(head_union) if head_union else 0)
+    target_caption = _word_tokens(_table_caption(target))
+    source_caption = _word_tokens(_table_caption(source))
+    if target_caption and source_caption:
+        caption_union = target_caption | source_caption
+        score += 0.45 * len(target_caption & source_caption) / len(caption_union)
+    return round(score, 4)
+
+
+def _document_paragraphs(document):
+    yield from document.paragraphs
+    for table in _nested_tables(document.tables):
+        for row in table.rows:
+            for cell in row.cells:
+                yield from cell.paragraphs
+
+
+def _apply_table_template(document, template_document):
+    """Apply explicit table/cell and text styling from matching template tables."""
+    target_tables = list(_nested_tables(document.tables))
+    source_tables = list(_nested_tables(template_document.tables))
+    applied = {"tables": 0, "cells": 0, "paragraphs": 0, "runs": 0}
+    available = set(range(len(source_tables)))
+    matches = []
+    ambiguous = []
+    for target_index, target in enumerate(target_tables):
+        ranked = sorted(
+            ((_table_similarity(target, source_tables[index]), index) for index in available),
+            reverse=True,
+        )
+        if not ranked:
+            continue
+        best_score, source_index = ranked[0]
+        second_score = ranked[1][0] if len(ranked) > 1 else -1
+        if best_score < 0.42 or (len(ranked) > 1 and best_score - second_score < 0.06):
+            ambiguous.append({"manuscript_table": target_index + 1, "best_score": best_score,
+                              "runner_up_score": second_score, "reason": "No confident unique structural/content match."})
+            continue
+        source = source_tables[source_index]
+        matches.append({"manuscript_table": target_index + 1, "template_table": source_index + 1,
+                        "confidence_score": best_score})
+        available.remove(source_index)
+        source_pr, target_pr = source._tbl.tblPr, target._tbl.tblPr
+        for tag in ("w:tblBorders", "w:tblW", "w:tblLayout", "w:tblInd", "w:jc"):
+            if _copy_xml_child(source_pr, target_pr, tag):
+                applied["tables"] += 1
+        rows = min(len(target.rows), len(source.rows))
+        for row_index in range(rows):
+            columns = min(len(target.rows[row_index].cells), len(source.rows[row_index].cells))
+            for col_index in range(columns):
+                target_cell = target.rows[row_index].cells[col_index]
+                source_cell = source.rows[row_index].cells[col_index]
+                for tag in ("w:tcBorders", "w:shd", "w:tcW", "w:vAlign", "w:tcMar"):
+                    if _copy_xml_child(source_cell._tc.tcPr, target_cell._tc.get_or_add_tcPr(), tag):
+                        applied["cells"] += 1
+                for p_index, target_p in enumerate(target_cell.paragraphs):
+                    if p_index >= len(source_cell.paragraphs):
+                        break
+                    source_p = source_cell.paragraphs[p_index]
+                    if source_p._p.pPr is not None:
+                        target_p._p.get_or_add_pPr()
+                        for tag in ("w:jc", "w:spacing", "w:ind", "w:pBdr", "w:shd", "w:tabs"):
+                            if _copy_xml_child(source_p._p.pPr, target_p._p.pPr, tag):
+                                applied["paragraphs"] += 1
+                    for run_index, target_run in enumerate(target_p.runs):
+                        if run_index >= len(source_p.runs):
+                            break
+                        src_rpr = source_p.runs[run_index]._r.rPr
+                        if src_rpr is not None and _copy_xml_child(src_rpr, target_run._r.get_or_add_rPr(), "w:rFonts"):
+                            applied["runs"] += 1
+                        if src_rpr is not None:
+                            for tag in ("w:sz", "w:b", "w:i", "w:color", "w:vertAlign", "w:spacing"):
+                                if _copy_xml_child(src_rpr, target_run._r.get_or_add_rPr(), tag):
+                                    applied["runs"] += 1
+    return {"template_tables": len(source_tables), "manuscript_tables": len(target_tables), **applied,
+            "matches": matches, "ambiguous_tables": ambiguous,
+            "unmatched_template_tables": len(available),
+            "unmatched_manuscript_tables": len(ambiguous) + max(0, len(target_tables) - len(source_tables))}
+
+
+def _apply_header_footer_template(document, template_document):
+    """Transfer layout properties to existing header/footer paragraphs only."""
+    applied = 0
+    skipped = 0
+    page_fields_added = 0
+    variants = ("header", "footer", "first_page_header", "first_page_footer", "even_page_header", "even_page_footer")
+
+    def has_reference(section, variant):
+        kind = "header" if "header" in variant else "footer"
+        ref_type = "default"
+        if "first_page" in variant:
+            ref_type = "first"
+        elif "even_page" in variant:
+            ref_type = "even"
+        return any(
+            node.get(qn("w:type"), "default") == ref_type
+            for node in section._sectPr.findall(qn(f"w:{kind}Reference"))
+        )
+
+    def field_nodes(paragraph):
+        result = []
+        active = False
+        for child in paragraph._p:
+            if child.tag == qn("w:fldSimple"):
+                instruction = child.get(qn("w:instr"), "")
+                if re.search(r"\b(?:PAGE|NUMPAGES)\b", instruction, re.I):
+                    result.append(deepcopy(child))
+                continue
+            if child.tag == qn("w:r"):
+                instr = child.xpath(".//w:instrText")
+                begins = child.xpath(".//w:fldChar[@w:fldCharType='begin']")
+                ends = child.xpath(".//w:fldChar[@w:fldCharType='end']")
+                is_page_instruction = any(re.search(r"\b(?:PAGE|NUMPAGES)\b", node.text or "", re.I) for node in instr)
+                if begins and is_page_instruction:
+                    active = True
+                if active:
+                    result.append(deepcopy(child))
+                if ends and active:
+                    active = False
+        return result
+
+    def contains_page_field(container):
+        return any(field_nodes(paragraph) for paragraph in container.paragraphs)
+
+    for index, target_section in enumerate(document.sections):
+        source_section = template_document.sections[min(index, len(template_document.sections) - 1)]
+        for variant in variants:
+            if not has_reference(target_section, variant) and not has_reference(source_section, variant):
+                continue
+            target_container = getattr(target_section, variant)
+            source_container = getattr(source_section, variant)
+            source_page_fields = []
+            for source_paragraph in source_container.paragraphs:
+                source_page_fields.extend(field_nodes(source_paragraph))
+            target_has_page_field = contains_page_field(target_container)
+            source_paragraphs = [p for p in source_container.paragraphs if p.text.strip() or p._p.pPr is not None]
+            target_paragraphs = [p for p in target_container.paragraphs if p.text.strip() or p._p.pPr is not None]
+            for target_p, source_p in zip(target_paragraphs, source_paragraphs):
+                if source_p._p.pPr is not None:
+                    target_p._p.get_or_add_pPr()
+                    for tag in ("w:jc", "w:spacing", "w:ind", "w:pBdr", "w:tabs"):
+                        applied += int(_copy_xml_child(source_p._p.pPr, target_p._p.pPr, tag))
+                if source_p.runs and target_p.runs:
+                    source_run = source_p.runs[0]._r.rPr
+                    if source_run is not None:
+                        for target_run in target_p.runs:
+                            for tag in ("w:rFonts", "w:sz", "w:b", "w:i", "w:color", "w:smallCaps"):
+                                applied += int(_copy_xml_child(source_run, target_run._r.get_or_add_rPr(), tag))
+            skipped += max(0, len(target_paragraphs) - len(source_paragraphs))
+            if source_page_fields and not target_has_page_field:
+                target_paragraph = target_container.paragraphs[0]
+                for field_node in source_page_fields:
+                    target_paragraph._p.append(field_node)
+                page_fields_added += len(source_page_fields)
+    return {"properties_applied": applied, "paragraphs_without_template_match": skipped,
+            "preserved_existing_header_footer_content": True,
+            "page_number_fields_added": page_fields_added}
+
+
+def _format_equations(document, template_document):
+    from app.services.equation_manager import (
+        detect_equation_number,
+        get_equation_elements,
+        get_equation_text,
+    )
+    source_alignments = []
+    template_numbered = 0
+    for paragraph in _document_paragraphs(template_document):
+        equations = get_equation_elements(paragraph)
+        if equations:
+            if paragraph.alignment in ALIGNMENTS.values():
+                source_alignments.append(paragraph.alignment)
+            if detect_equation_number(" ".join([paragraph.text] + [get_equation_text(eq) for eq in equations])):
+                template_numbered += 1
+    counts = {alignment: source_alignments.count(alignment) for alignment in set(source_alignments)}
+    chosen = max(counts, key=counts.get) if counts else None
+    confidence = counts[chosen] / len(source_alignments) if chosen is not None else 0
+    formatted = 0
+    equation_paragraphs = 0
+    manuscript_numbered = 0
+    for paragraph in _document_paragraphs(document):
+        equations = get_equation_elements(paragraph)
+        if equations:
+            equation_paragraphs += 1
+            if detect_equation_number(" ".join([paragraph.text] + [get_equation_text(eq) for eq in equations])):
+                manuscript_numbered += 1
+            if chosen is not None and confidence >= 0.6:
+                paragraph.alignment = chosen
+                paragraph.paragraph_format.keep_together = True
+                formatted += 1
+    names = {value: key for key, value in ALIGNMENTS.items()}
+    return {"manuscript_equation_paragraphs": equation_paragraphs,
+            "template_equation_samples": len(source_alignments),
+            "template_numbered_equation_paragraphs": template_numbered,
+            "manuscript_numbered_equation_paragraphs": manuscript_numbered,
+            "alignment_applied": names.get(chosen), "alignment_confidence": round(confidence, 3),
+            "formatted_paragraphs": formatted,
+            "unsupported_or_unresolved": max(0, equation_paragraphs - formatted),
+            "equation_xml_modified": False}
 
 
 def get_target_column_layout(page_profile):
@@ -160,6 +419,54 @@ def apply_aggregated_paragraph_format(paragraph, rules):
     return applied
 
 
+def apply_aggregated_run_format(paragraph, rules, evidence_config):
+    """Apply consistent run rules only when sample evidence is sufficient."""
+    minimum_samples = evidence_config.get("minimum_samples", 2)
+    minimum_coverage = evidence_config.get("minimum_coverage", 0.8)
+    applied = []
+
+    for property_name in (
+        "font_name",
+        "font_size_pt",
+        "bold",
+        "italic",
+        "color",
+    ):
+        rule = rules.get(property_name, {})
+        if (
+            rule.get("status") != "consistent"
+            or rule.get("sample_count", 0) < minimum_samples
+            or rule.get("coverage", 0) < minimum_coverage
+        ):
+            continue
+
+        value = rule.get("value")
+        if value is None:
+            continue
+
+        if property_name == "color":
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]{6}", value):
+                continue
+            color = RGBColor.from_string(value)
+            for run in paragraph.runs:
+                run.font.color.rgb = color
+        elif property_name == "font_name":
+            for run in paragraph.runs:
+                run.font.name = value
+        elif property_name == "font_size_pt":
+            for run in paragraph.runs:
+                run.font.size = Pt(value)
+        elif property_name in {"bold", "italic"} and isinstance(value, bool):
+            for run in paragraph.runs:
+                setattr(run.font, property_name, value)
+        else:
+            continue
+
+        applied.append(property_name)
+
+    return applied
+
+
 def apply_page_format(document, page_profile):
     """
     Apply target journal page dimensions and margins.
@@ -264,12 +571,14 @@ def format_manuscript_v2(
     formatting_profile: dict,
     output_path: str,
     reference_rules: dict = None,
-    mapping_result: dict = None
+    mapping_result: dict = None,
+    template_bytes: bytes = None
 ):
     if not formatting_profile:
         raise ValueError("Formatting profile is empty.")
 
     document = Document(BytesIO(manuscript_bytes))
+    template_document = Document(BytesIO(template_bytes)) if template_bytes else None
 
     page_profile = formatting_profile.get("page", {})
 
@@ -406,6 +715,22 @@ def format_manuscript_v2(
     # 9. Adjust table widths after section transitions.
     table_width_report = adjust_table_column_widths(document)
 
+    table_formatting_report = (
+        _apply_table_template(document, template_document)
+        if template_document is not None
+        else {"status": "skipped", "reason": "Template DOCX bytes were not supplied."}
+    )
+    equation_formatting_report = (
+        _format_equations(document, template_document)
+        if template_document is not None
+        else {"status": "skipped", "reason": "Template DOCX bytes were not supplied."}
+    )
+    header_footer_formatting_report = (
+        _apply_header_footer_template(document, template_document)
+        if template_document is not None
+        else {"status": "skipped", "reason": "Template DOCX bytes were not supplied."}
+    )
+
     print("Table width adjustment:", table_width_report)
 
 
@@ -435,8 +760,13 @@ def format_manuscript_v2(
                 paragraph_mappings,
                 minimum_samples=2,
                 minimum_coverage=0.8,
+                template_formatting_evidence=(
+                    mapping_result
+                    .get("template_analysis", {})
+                    .get("formatting_evidence", {})
+                ),
             )
-)
+        )
 
         mappings_by_index = {
             item["manuscript_paragraph_index"]: item
@@ -483,6 +813,11 @@ def format_manuscript_v2(
                 paragraph,
                 paragraph_rules,
             )
+            applied_run_properties = apply_aggregated_run_format(
+                paragraph,
+                role_evidence.get("run_rules", {}),
+                aggregated_formatting_evidence,
+            )
 
             paragraph_formatting_report.setdefault(
                 "aggregated_properties_applied", 0
@@ -491,6 +826,12 @@ def format_manuscript_v2(
             paragraph_formatting_report[
                 "aggregated_properties_applied"
             ] += len(applied_properties)
+            paragraph_formatting_report.setdefault(
+                "aggregated_run_properties_applied", 0
+            )
+            paragraph_formatting_report[
+                "aggregated_run_properties_applied"
+            ] += len(applied_run_properties)
 
     else:
         role_rules = formatting_profile.get("role_rules", {})
@@ -556,5 +897,8 @@ def format_manuscript_v2(
             else None
         ),
         "table_width_adjustment": table_width_report,
+        "table_formatting": table_formatting_report,
+        "equation_formatting": equation_formatting_report,
+        "header_footer_formatting": header_footer_formatting_report,
         "page_balance": page_balance_report,
     }

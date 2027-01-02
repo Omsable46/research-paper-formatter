@@ -150,29 +150,82 @@ def _aggregate_property(
     }
 
 
+
 def aggregate_formatting_evidence(
     mappings,
     minimum_samples=2,
     minimum_coverage=0.8,
+    template_formatting_evidence=None,
 ):
     """
-    Aggregate unique template evidence by manuscript role.
+    Aggregate unique template formatting evidence by manuscript role.
 
-    Paragraph and run formatting are kept separate.
+    Evidence is resolved from the central template evidence store when
+    available. Legacy inline evidence remains supported.
     """
     role_groups = {}
 
+    central_evidence_by_index = {}
+
+    if isinstance(template_formatting_evidence, dict):
+        for record in template_formatting_evidence.get("paragraphs", []):
+            if not isinstance(record, dict):
+                continue
+
+            location = record.get("location", {})
+
+            if (
+                isinstance(location, dict)
+                and location.get("container") == "body"
+                and isinstance(location.get("paragraph"), int)
+            ):
+                central_evidence_by_index[
+                    location["paragraph"]
+                ] = record
+
     for mapping in mappings:
+        if not isinstance(mapping, dict):
+            continue
+
         role = mapping.get("template_role")
 
         if not role:
             continue
 
-        evidence = mapping.get("evidence", {}).get(
-            "formatting_evidence", []
+        evidence = []
+
+        mapping_evidence = mapping.get("evidence", {})
+
+        if not isinstance(mapping_evidence, dict):
+            mapping_evidence = {}
+
+        sample_sections = mapping_evidence.get(
+            "template_sample_sections", []
         )
 
-        if not evidence:
+        if central_evidence_by_index and isinstance(
+            sample_sections, list
+        ):
+            for sample in sample_sections:
+                if not isinstance(sample, dict):
+                    continue
+
+                paragraph_index = sample.get("paragraph_index")
+
+                record = central_evidence_by_index.get(
+                    paragraph_index
+                )
+
+                if record is not None:
+                    evidence.append(record)
+
+        else:
+            # Backward compatibility for existing callers and tests.
+            evidence = mapping_evidence.get(
+                "formatting_evidence", []
+            )
+
+        if not isinstance(evidence, list) or not evidence:
             continue
 
         role_groups.setdefault(role, []).extend(evidence)

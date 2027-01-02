@@ -45,10 +45,57 @@ from app.services.validation_report_builder import (
 )
 
 from app.services.ai_analysis_service import analyse_with_ai
+from app.services.rendered_pdf_validator import validate_rendered_pdf
 router = APIRouter()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 OUTPUT_DIR = PROJECT_ROOT / "storage" / "outputs"
+
+
+def _save_rendered_pdf_validation(job_id, job, preview_path):
+    """Attach local PDF inspection results to the saved report when present."""
+    inspection = validate_rendered_pdf(preview_path)
+    report_value = job.get("formatting_report")
+    if not report_value:
+        update_job(job_id, preview_path=str(Path(preview_path).resolve()))
+        return inspection
+
+    try:
+        report = json.loads(report_value) if isinstance(report_value, str) else report_value
+    except (TypeError, json.JSONDecodeError):
+        update_job(job_id, preview_path=str(Path(preview_path).resolve()))
+        return inspection
+
+    if not isinstance(report, dict):
+        update_job(job_id, preview_path=str(Path(preview_path).resolve()))
+        return inspection
+
+    report["rendered_pdf_validation"] = inspection
+    report_warnings = report.setdefault("warnings", [])
+    report_warnings.extend(
+        warning for warning in inspection.get("warnings", [])
+        if warning not in report_warnings
+    )
+
+    validation_report = report.get("validation_report")
+    if isinstance(validation_report, dict):
+        validation_report["rendered_pdf_validation"] = inspection
+        validation_warnings = validation_report.setdefault("warnings", [])
+        validation_warnings.extend(
+            warning for warning in inspection.get("warnings", [])
+            if warning not in validation_warnings
+        )
+        if inspection.get("status") != "PASSED":
+            validation_report["overall_status"] = "WARNING"
+            summary = validation_report.setdefault("summary", {})
+            summary["overall_status"] = "WARNING"
+
+    update_job(
+        job_id,
+        preview_path=str(Path(preview_path).resolve()),
+        formatting_report=report,
+    )
+    return inspection
 
 
 @router.post("/jobs/{job_id}/analyse")
@@ -96,8 +143,16 @@ def analyse_job(job_id: str):
         sample_bytes = sample_path.read_bytes()
         manuscript_bytes = manuscript_path.read_bytes()
 
-        # 1. Extract journal formatting evidence
-        template_profile = analyse_journal_template_complete(sample_bytes)
+        # 1. Reuse saved template profile when a library template is selected.
+        if job.get("template_id") and job.get("template_profile"):
+            try:
+                template_profile = json.loads(job["template_profile"])
+            except (TypeError, json.JSONDecodeError):
+                raise ValueError(
+                    "Saved publisher template profile is invalid."
+                )
+        else:
+            template_profile = analyse_journal_template_complete(sample_bytes)
 
         # 2. Analyse manuscript structure and content
         manuscript_analysis = analyse_manuscript(manuscript_bytes)
@@ -222,14 +277,31 @@ def format_job(job_id: str):
 
         if reference_result.get("success"):
             reference_rules = reference_result.get("formatting_rules")
+            reference_applied = any(
+                reference_rules.get(key) is not None
+                for key in (
+                    "font_name",
+                    "font_size_pt",
+                    "alignment",
+                    "left_indent_inches",
+                    "first_line_indent_inches",
+                    "space_after_pt",
+                )
+            ) if isinstance(reference_rules, dict) else False
+            if not reference_applied:
+                reference_warning = (
+                    "The sample did not provide reliable reference-format "
+                    "properties; original reference formatting was retained."
+                )
         else:
             reference_rules = None
+            reference_applied = False
             reference_warning = reference_result.get(
                 "error",
                 "Reference formatting could not be detected."
             )
 
-        reference_result["applied"] = bool(reference_rules)
+        reference_result["applied"] = reference_applied
         reference_result["warning"] = reference_warning
         # 5. Build the M3 template-to-manuscript mapping.
         mapping_result = build_template_manuscript_mapping(
@@ -244,7 +316,8 @@ def format_job(job_id: str):
             formatting_profile=formatting_profile,
             output_path=str(output_path),
             reference_rules=reference_rules,
-            mapping_result=mapping_result
+            mapping_result=mapping_result,
+            template_bytes=sample_bytes
         )
 
         generated_path = Path(format_result["output_file"])
@@ -282,6 +355,7 @@ def format_job(job_id: str):
             template_profile=formatting_profile,
             reference_result=reference_result,
             compliance_report=formatting_compliance_report,
+            mapping_result=mapping_result,
         )
 
         # Retain the legacy preservation-only validation field.
@@ -317,14 +391,14 @@ def format_job(job_id: str):
             "status": "success",
             "message": (
                 "Formatting completed."
-                if validation_passed
-                else "Formatting completed with preservation warnings."
+                if validation_report["overall_status"] == "PASSED"
+                else "Formatting completed with validation warnings; review the report before submission."
             ),
             "job_id": job_id,
             "job_status": updated_job["status"],
             "output_filename": generated_path.name,
             "output_path": str(generated_path.resolve()),
-            "validation_status": formatting_report["overall_validation"],
+            "validation_status": validation_report["overall_status"],
             "overall_validation_status": validation_report["overall_status"],
             "content_integrity": integrity_report,
             "document_preservation": preservation_report,
@@ -489,6 +563,7 @@ def get_pdf_preview(job_id: str):
         preview_path.is_file()
         and preview_path.stat().st_mtime >= output_path.stat().st_mtime
     ):
+        _save_rendered_pdf_validation(job_id, job, preview_path)
         return FileResponse(
             path=str(preview_path),
             media_type="application/pdf",
@@ -542,10 +617,7 @@ def get_pdf_preview(job_id: str):
 
             shutil.copy2(generated_pdf, preview_path)
 
-        update_job(
-            job_id,
-            preview_path=str(preview_path.resolve())
-        )
+        _save_rendered_pdf_validation(job_id, job, preview_path)
 
         return FileResponse(
             path=str(preview_path),
@@ -559,8 +631,17 @@ def get_pdf_preview(job_id: str):
             detail="PDF preview generation timed out."
         )
 
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"PDF preview is unavailable: {exc}",
+        )
+
     except Exception as exc:
         raise HTTPException(
             status_code=422,
-            detail=f"PDF preview generation failed: {type(exc).__name__}"
+            detail=(
+                "PDF preview generation failed: "
+                f"{type(exc).__name__}: {str(exc)}"
+            )
         )

@@ -13,6 +13,7 @@ def make_integrity_report(passed=True):
             "equations": {"identical": passed},
             "images": {"identical": passed},
             "text_boxes": {"identical": passed},
+            "headers_footers": {"identical": passed},
         },
     }
 
@@ -250,3 +251,64 @@ def test_unknown_compliance_produces_warning():
     assert report["formatting_compliance"]["status"] == "UNKNOWN"
     assert report["overall_status"] == "WARNING"
     assert any("could not be determined" in warning for warning in report["warnings"])
+
+
+def test_unresolved_mapping_prevents_overall_pass():
+    compliance = {
+        "status": "PASSED",
+        "summary": {"status": "PASSED"},
+        "checks": {},
+    }
+
+    report = build_validation_report(
+        make_integrity_report(),
+        make_preservation_report(),
+        make_format_result(),
+        {"limitations": []},
+        compliance_report=compliance,
+        mapping_result={
+            "missing_sections": [{"section_type": "appendix"}],
+            "unresolved_issues": [{"type": "missing_section"}],
+            "warnings": ["One template section needs author review."],
+        },
+    )
+
+    assert report["overall_status"] == "WARNING"
+    assert report["summary"]["missing_section_count"] == 1
+    assert report["summary"]["unresolved_issue_count"] == 1
+    assert report["missing_sections"][0]["section_type"] == "appendix"
+
+
+def test_unverified_manuscript_objects_are_reported_not_called_passed():
+    compliance = {
+        "status": "PASSED",
+        "summary": {"status": "PASSED"},
+        "checks": {},
+    }
+    mapping = {
+        "manuscript_analysis": {
+            "statistics": {
+                "table_count": 1,
+                "figure_count": 1,
+                "equation_count": 1,
+                "reference_count": 2,
+            },
+            "document_elements": {
+                "page_number_fields": [{"instruction": "PAGE"}],
+                "headers_footers_by_section": [],
+            },
+        }
+    }
+
+    report = build_validation_report(
+        make_integrity_report(),
+        make_preservation_report(),
+        make_format_result(),
+        {"limitations": []},
+        compliance_report=compliance,
+        mapping_result=mapping,
+    )
+
+    assert report["overall_status"] == "WARNING"
+    assert report["summary"]["unverified_feature_count"] == 5
+    assert any("equation formatting" in warning for warning in report["warnings"])

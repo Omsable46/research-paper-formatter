@@ -40,6 +40,59 @@ def extract_table_content(document):
     return results
 
 
+def extract_header_footer_content(document):
+    """Extract text from every distinct header and footer package part."""
+    parts = {}
+    for part in document.part.package.parts:
+        part_name = str(part.partname)
+        if not (
+            part_name.startswith("/word/header")
+            or part_name.startswith("/word/footer")
+        ):
+            continue
+
+        element = getattr(part, "_element", None)
+        if element is None:
+            continue
+
+        # Page field results are generated pagination metadata. Remove them
+        # from this authored-content comparison while retaining all other text.
+        ignored_nodes = set()
+        for field in element.xpath(".//*[local-name()='fldSimple']"):
+            instruction = field.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}instr", "")
+            if "PAGE" in instruction.upper() or "NUMPAGES" in instruction.upper():
+                ignored_nodes.update(field.xpath(".//*[local-name()='t']"))
+        for paragraph in element.xpath(".//*[local-name()='p']"):
+            active_page_field = False
+            for child in paragraph:
+                instruction_text = " ".join(
+                    item.text or "" for item in child.xpath(".//*[local-name()='instrText']")
+                )
+                if "PAGE" in instruction_text.upper() or "NUMPAGES" in instruction_text.upper():
+                    active_page_field = True
+                if active_page_field:
+                    ignored_nodes.update(child.xpath(".//*[local-name()='t']"))
+                ends_field = bool(child.xpath(".//*[local-name()='fldChar'][@*[local-name()='fldCharType']='end']"))
+                if ends_field:
+                    active_page_field = False
+        text_nodes = [
+            node.text or ""
+            for node in element.xpath(".//*[local-name()='t']")
+            if node not in ignored_nodes
+        ]
+
+        authored_text_nodes = [
+            text for text in text_nodes
+        ]
+        if authored_text_nodes:
+            parts[part_name] = authored_text_nodes
+
+    return [
+        {"part": part_name, "text_nodes": text_nodes}
+        for part_name, text_nodes in sorted(parts.items())
+    ]
+
+
 
 def extract_equation_fingerprints(document):
     """Fingerprint native Word mathematical equations."""
@@ -67,12 +120,11 @@ def extract_image_fingerprints(document):
 
     fingerprints = []
 
-    for relationship in document.part.rels.values():
-
-        if relationship.reltype.endswith("/image"):
-
-            image_data = relationship.target_part.blob
-            fingerprints.append(sha256(image_data))
+    for part in document.part.package.parts:
+        for relationship in part.rels.values():
+            if relationship.reltype.endswith("/image"):
+                image_data = relationship.target_part.blob
+                fingerprints.append(sha256(image_data))
 
     return fingerprints
 
@@ -156,6 +208,8 @@ def validate_content_integrity(original_path, formatted_path):
 
     original_textboxes = extract_textbox_content(original)
     formatted_textboxes = extract_textbox_content(formatted)
+    original_headers_footers = extract_header_footer_content(original)
+    formatted_headers_footers = extract_header_footer_content(formatted)
 
     results = {
         "text_content": compare_lists(
@@ -181,6 +235,11 @@ def validate_content_integrity(original_path, formatted_path):
         "text_boxes": compare_lists(
             original_textboxes,
             formatted_textboxes
+        ),
+
+        "headers_footers": compare_lists(
+            [str(item) for item in original_headers_footers],
+            [str(item) for item in formatted_headers_footers],
         )
     }
 

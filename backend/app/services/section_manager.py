@@ -57,6 +57,45 @@ def find_main_content_start(document):
     return None
 
 
+def get_section_properties_for_paragraph(document, paragraph_index):
+    """
+    Return the section properties governing the specified paragraph.
+
+    A paragraph-level sectPr ends the section containing that paragraph.
+    If no later paragraph-level boundary exists, body.sectPr governs it.
+    """
+    paragraphs = document.paragraphs
+
+    if paragraph_index < 0 or paragraph_index >= len(paragraphs):
+        raise ValueError("Invalid paragraph index.")
+
+    for paragraph in paragraphs[paragraph_index:]:
+        p_pr = paragraph._p.pPr
+
+        if p_pr is None:
+            continue
+
+        section_properties = p_pr.find(qn("w:sectPr"))
+
+        if section_properties is not None:
+            return section_properties
+
+    return document._element.body.sectPr
+
+
+def get_column_count(section_properties):
+    """Return the effective column count, defaulting to one."""
+    if section_properties is None:
+        return 1
+
+    cols = section_properties.find(qn("w:cols"))
+
+    if cols is None:
+        return 1
+
+    return int(cols.get(qn("w:num"), "1"))
+
+
 def apply_two_column_layout(document, start_index):
     """
     Keep content before start_index in one column
@@ -110,6 +149,23 @@ def manage_sections(document, columns=2):
         return {
             "status": "skipped",
             "message": "Could not safely identify the main-content boundary."
+        }
+
+    # Check the section that already governs the main-content heading.
+    # Do not create another section if its column count is already correct.
+    existing_section = get_section_properties_for_paragraph(
+        document,
+        start_index,
+    )
+    existing_columns = get_column_count(existing_section)
+
+    if existing_columns == columns:
+        return {
+            "status": "skipped",
+            "boundary_paragraph": start_index,
+            "main_content_columns": columns,
+            "existing_columns": existing_columns,
+            "message": "Existing main-content section already matches target columns.",
         }
 
     apply_two_column_layout(document, start_index)

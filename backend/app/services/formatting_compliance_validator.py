@@ -242,6 +242,69 @@ def _aggregated_paragraph_checks(
     return results
 
 
+def _aggregated_run_checks(paragraph, run_rules, aggregated_evidence):
+    """Check reliable template run evidence on all nonempty output runs."""
+    results = {}
+    runs = [run for run in paragraph.runs if run.text.strip()]
+    minimum_samples = aggregated_evidence.get("minimum_samples", 2)
+    minimum_coverage = aggregated_evidence.get("minimum_coverage", 0.8)
+
+    for property_name in (
+        "font_name",
+        "font_size_pt",
+        "bold",
+        "italic",
+        "color",
+    ):
+        rule = run_rules.get(property_name, {})
+        if (
+            rule.get("status") != "consistent"
+            or rule.get("sample_count", 0) < minimum_samples
+            or rule.get("coverage", 0) < minimum_coverage
+        ):
+            continue
+
+        expected = rule.get("value")
+        actual_values = []
+        for run in runs:
+            if property_name == "font_name":
+                value = run.font.name
+            elif property_name == "font_size_pt":
+                value = run.font.size.pt if run.font.size is not None else None
+            elif property_name in {"bold", "italic"}:
+                value = getattr(run, property_name)
+            else:
+                color = run.font.color.rgb
+                value = str(color) if color is not None else None
+            actual_values.append(value)
+
+        if not runs or any(value is None for value in actual_values):
+            status = "UNKNOWN"
+        elif property_name == "font_size_pt":
+            status = (
+                "PASSED"
+                if all(
+                    abs(value - expected) <= FONT_SIZE_TOLERANCE_PT
+                    for value in actual_values
+                )
+                else "FAILED"
+            )
+        else:
+            status = (
+                "PASSED"
+                if all(str(value).upper() == str(expected).upper() for value in actual_values)
+                else "FAILED"
+            )
+
+        results[property_name] = {
+            "status": status,
+            "expected": expected,
+            "actual": actual_values,
+        }
+
+    return results
+
+
 def _paragraph_checks(
     document,
     mapping_result,
@@ -345,10 +408,16 @@ def _paragraph_checks(
         role = mapping.get("template_role")
         role_evidence = roles.get(role, {})
         paragraph_rules = role_evidence.get("paragraph_rules", {})
+        run_rules = role_evidence.get("run_rules", {})
 
         aggregated_checks = _aggregated_paragraph_checks(
             paragraph,
             paragraph_rules,
+            aggregated_evidence,
+        )
+        aggregated_run_checks = _aggregated_run_checks(
+            paragraph,
+            run_rules,
             aggregated_evidence,
         )
 
@@ -357,6 +426,7 @@ def _paragraph_checks(
             "template_role": role,
             "checks": checks,
             "aggregated_checks": aggregated_checks,
+            "aggregated_run_checks": aggregated_run_checks,
         })
 
     return results
@@ -442,6 +512,7 @@ def validate_formatting_compliance(
             "Mapped paragraph alignment",
             "Mapped paragraph font name",
             "Mapped paragraph font size",
+            "Consistent mapped run font and emphasis properties",
         ],
         "limitations": [
             "Column spacing is not applied by the current formatter.",
