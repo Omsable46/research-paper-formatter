@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Research Paper Formatter",
+  "version": "0.1.0",
+  "identifier": "org.researchpaperformatter.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev -- --host 127.0.0.1",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Research Paper Formatter",
+        "width": 1280,
+        "height": 850,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' data: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "externalBin": ["binaries/rpf-backend"],
+    "resources": {
+      "resources/LibreOffice": "LibreOffice/",
+      "resources/THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "category": "Productivity",
+    "shortDescription": "Format research manuscripts using local publisher templates",
+    "longDescription": "A local-first desktop application for analysing publisher templates, formatting research manuscripts, and reviewing validation reports.",
+    "copyright": "Copyright Research Paper Formatter contributors",
+    "publisher": "Research Paper Formatter contributors",
+    "windows": {
+      "nsis": {
+        "displayLanguageSelector": false,
+        "installerIcon": null,
+        "installMode": "currentUser"
+      },
+      "webviewInstallMode": {
+        "type": "offlineInstaller"
+      }
+    }
+  }
+}
+

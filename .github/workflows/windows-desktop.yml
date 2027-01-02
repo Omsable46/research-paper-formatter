@@ -20,14 +20,52 @@ jobs:
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            .github/workflows/windows-desktop.yml
-            backend/app/
-            backend/build_desktop_backend.py
-            backend/desktop_entry.py
-            backend/requirements-packaging.txt
-            backend/requirements.txt
-            backend/smoke_test_desktop_backend.py
-            frontend/
+            /.github/workflows/windows-desktop.yml
+            /backend/app/
+            /backend/build_desktop_backend.py
+            /backend/desktop_entry.py
+            /backend/requirements-packaging.txt
+            /backend/requirements.txt
+            /backend/smoke_test_desktop_backend.py
+            /frontend/
+
+      - name: Packaging checkout preflight
+        shell: pwsh
+        run: |
+          $requiredFiles = @(
+            "backend/requirements-packaging.txt",
+            "backend/requirements.txt",
+            "backend/build_desktop_backend.py",
+            "backend/desktop_entry.py",
+            "backend/smoke_test_desktop_backend.py",
+            "backend/app/main.py",
+            "backend/app/core/paths.py",
+            "backend/app/models/database.py",
+            "backend/app/api/upload.py",
+            "backend/app/api/jobs.py",
+            "backend/app/services/office_converter.py",
+            "backend/app/services/formatting_engine_v2.py",
+            "frontend/package.json",
+            "frontend/package-lock.json",
+            "frontend/src-tauri/Cargo.toml",
+            "frontend/src-tauri/build.rs",
+            "frontend/src-tauri/tauri.conf.json",
+            "frontend/src-tauri/src/main.rs",
+            "frontend/src-tauri/capabilities/default.json",
+            "frontend/src-tauri/resources/LibreOffice/README.md",
+            "frontend/src-tauri/resources/THIRD_PARTY_NOTICES.md"
+          )
+          $missingFiles = @($requiredFiles | Where-Object { -not (Test-Path $_ -PathType Leaf) })
+          if ($missingFiles.Count -gt 0) {
+            throw "Packaging checkout is incomplete. Missing required files:`n$($missingFiles -join "`n")"
+          }
+          $packagingRequirements = Get-Content "backend/requirements-packaging.txt"
+          if ($packagingRequirements -notcontains "-r requirements.txt") {
+            throw "backend/requirements-packaging.txt must include backend/requirements.txt."
+          }
+          if (Test-Path "storage") { throw "Storage data must not enter the packaging workspace." }
+          $privateFiles = Get-ChildItem "backend" -Recurse -File -Include *.docx,*.pdf,*.db
+          if ($privateFiles) { throw "Private document or database found in packaging workspace." }
 
       - uses: actions/setup-node@v4
         with:
@@ -42,13 +80,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-
-      - name: Verify private documents are absent from the build workspace
-        shell: pwsh
-        run: |
-          if (Test-Path "storage") { throw "Storage data must not enter the packaging workspace." }
-          $privateFiles = Get-ChildItem "backend" -Recurse -File -Include *.docx,*.pdf,*.db
-          if ($privateFiles) { throw "Private document or database found in packaging workspace." }
 
       - name: Install existing frontend dependencies
         working-directory: frontend
